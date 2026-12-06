@@ -6,9 +6,10 @@
 # Knish.IO Crypto Core (kcore)
 
 kcore is one small C library that implements the KnishIO hot cryptographic paths for every SDK
-through FFI: SHAKE256, WOTS+ chain walking, the WOTS+ address, and ML-KEM-1024 and ML-KEM-768 (FIPS 203) on
-[mlkem-native](https://github.com/pq-code-package/mlkem-native) v1.2.0, vendored as the submodule
-`external/mlkem-native`.
+through FFI: SHAKE256, WOTS+ chain walking, the WOTS+ address, ML-KEM-1024 and ML-KEM-768 (FIPS 203) on
+[mlkem-native](https://github.com/pq-code-package/mlkem-native) v1.2.0, and ML-DSA-87 (FIPS 204) on
+[mldsa-native](https://github.com/pq-code-package/mldsa-native) v2.1.0, vendored as the submodules
+`external/mlkem-native` and `external/mldsa-native`.
 
 ## API
 
@@ -28,9 +29,14 @@ invalid arguments; on `-1` no output buffer is touched.
 | `kcore_mlkem768_keypair(seed[64], pk[1184], sk[2400])` | Deterministic ML-KEM-768 key generation (the opt-in step-back set). |
 | `kcore_mlkem768_encaps(pk, coins[32], ct[1088], ss[32])` | Deterministic encapsulation. |
 | `kcore_mlkem768_decaps(ct, sk, ss[32])` | Decapsulation (implicit rejection per FIPS 203). |
+| `kcore_mldsa87_keypair(seed[32], pk[2592], sk[4896])` | Deterministic ML-DSA-87 key generation from the 32-byte seed ξ. Since 0.3.0. |
+| `kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd[32], sig[4627])` | Pure ML-DSA-87 signing with context `ctx` (0..255 bytes; `NULL` when `ctxlen` is 0; `msg` may be `NULL` when `msglen` is 0). Since 0.3.0. |
+| `kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig[4627])` | `0` for a valid signature, `-1` for an invalid one or invalid arguments. Since 0.3.0. |
 
 `coins` must be fresh random bytes on every encapsulation (e.g. `os.urandom(32)`); repeating them
-against the same public key repeats the ciphertext and the shared secret.
+against the same public key repeats the ciphertext and the shared secret. `rnd` must be fresh random
+bytes for hedged ML-DSA signing, or 32 zero bytes for the FIPS 204 deterministic variant. The ML-DSA
+calls use about 73 KiB (keypair), 110 KiB (sign) and 68 KiB (verify) of stack.
 
 ## Build and test
 
@@ -50,7 +56,7 @@ relocated install through all three consumer paths.
 | CMake option | Default | Meaning |
 |---|---|---|
 | `KCORE_BUILD_TESTS` | `OFF` | Selftest, loadtest, export check and the vector generator (needs Python 3). |
-| `KCORE_PORTABLE` | `OFF` | mlkem-native as portable C, no assembly. MSVC always builds this way. |
+| `KCORE_PORTABLE` | `OFF` | mlkem-native and mldsa-native as portable C, no assembly. MSVC always builds this way. |
 | `KCORE_BUILD_LOADTEST` | `ON` | The dlopen/LoadLibrary loader test. The musl toolchains turn it off (static musl executables cannot `dlopen`). |
 
 ## Distribution targets (tier 1)
@@ -69,24 +75,27 @@ target can run tests, a test bundle (`kcore-tests-<version>-<target>.tar.gz`) th
 | `darwin-universal` | Xcode clang, `arm64;x86_64` | macOS 11.0; arm64 uses the SHA3 Keccak backend, x86_64 runtime AVX2 |
 | `windows-x64` | zig 0.16.0 `x86_64-windows-gnu` | baseline x86-64, runtime AVX2; imports KERNEL32 + the UCRT (`api-ms-win-crt-*`, in Windows 10+); `kcore.dll` + `kcore.dll.a` |
 | `android-arm64-v8a` | NDK r27d, `android-31`, `-march=armv8-a+crc+crypto` | API 31, 16 KiB page-aligned `LOAD` segments, unversioned `libkcore.so` |
-| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the eleven functions plus `malloc`/`free` |
+| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the fourteen functions plus `malloc`/`free`; 1 MiB stack |
 
 The NDK and wasi-sdk downloads are pinned by sha256 in `scripts/build-dist.sh`.
 
 ## Exports and dispatch
 
-- Shared libraries export exactly the eleven API functions: `src/kcore.map` (ELF, symbol versions
-  `KCORE_1` and, for `kcore_wots_address_v2`, `KCORE_1.1`), `src/kcore.exp` (Mach-O), `dllexport`
-  (PE). `scripts/check-exports.sh` requires the export set to equal `scripts/exports.txt`.
+- Shared libraries export exactly the fourteen API functions: `src/kcore.map` (ELF, symbol versions
+  `KCORE_1`, `KCORE_1.1` for `kcore_wots_address_v2` and `KCORE_1.2` for the ML-DSA functions),
+  `src/kcore.exp` (Mach-O), `dllexport` (PE). `scripts/check-exports.sh` requires the export set to
+  equal `scripts/exports.txt`.
 - mlkem-native is compiled under the kcore-private namespace `kcmlk` (`kcmlk_*`, `kcmlk768_*`,
   `kcmlk1024_*`), not upstream's `mlkem` that the KnishIO C and C++ SDKs use, so `libkcore.a`
   defines no symbol that either SDK's static library defines (with `mlkem` they shared 84).
-- `src/kcore_mlkem_config.h` configures mlkem-native for every target. On x86_64 it enables the
-  AVX2 assembly while the C code stays baseline x86-64; `mlk_sys_check_capability` runs it only
-  when CPUID reports AVX2 **and** the OS saves the YMM state (OSXSAVE + XGETBV). The define lives
-  in the config file, not on the command line, so a universal macOS build enables it for the
-  x86_64 slice only. The SHA3 capability keeps upstream's compile-time meaning: available
-  whenever `__ARM_FEATURE_SHA3` is compiled in.
+  mldsa-native is compiled under `kcmld` (`src/mldsa_native_unit.c`), distinct from the `mldsa87`
+  prefix of the SDKs' own builds.
+- `src/kcore_mlkem_config.h` and `src/kcore_mldsa_config.h` configure the two libraries for every
+  target. On x86_64 they enable the AVX2 assembly while the C code stays baseline x86-64;
+  the capability functions run it only when CPUID reports AVX2 **and** the OS saves the YMM state
+  (OSXSAVE + XGETBV). The define lives in the config files, not on the command line, so a universal
+  macOS build enables it for the x86_64 slice only. The SHA3 capability keeps upstream's
+  compile-time meaning: available whenever `__ARM_FEATURE_SHA3` is compiled in.
 - `kcore_selftest_noavx2` (x86_64 only) forces the portable fallback, so both paths are tested on
   AVX2 hardware. The selftest pins ML-KEM output bytes with the fixture's `mlkem1024.keygen` and
   `mlkem768.keygen` vectors (the public keys every KnishIO SDK derives from the same seed), so each

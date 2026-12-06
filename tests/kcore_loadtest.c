@@ -2,9 +2,10 @@
  * kcore_loadtest <shared-library-path>
  *
  * Loads libkcore dynamically the way every FFI binding does (dlopen / LoadLibraryA), resolves the
- * eleven exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
+ * fourteen exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
  * SHAKE256("") -> 32 bytes (canonical vector empty_string_32_bytes), ML-KEM-1024 and ML-KEM-768
- * keypair/encaps/decaps round trips, and the 16- and 64-chain WOTS+ addresses of one key.
+ * keypair/encaps/decaps round trips, the 16- and 64-chain WOTS+ addresses of one key, and an
+ * ML-DSA-87 keypair/sign/verify round trip (and rejection of a changed message).
  * Prints "LOADTEST ok" or "LOADTEST FAIL <step>".
  */
 #include <stdint.h>
@@ -29,17 +30,34 @@ typedef int (*keypair_fn)(const uint8_t *, uint8_t *, uint8_t *);
 typedef int (*encaps_fn)(const uint8_t *, const uint8_t *, uint8_t *, uint8_t *);
 typedef int (*decaps_fn)(const uint8_t *, const uint8_t *, uint8_t *);
 typedef int (*address_fn)(const char *, char *);
+typedef int (*dsa_keypair_fn)(const uint8_t *, uint8_t *, uint8_t *);
+typedef int (*dsa_sign_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *,
+                           uint8_t *);
+typedef int (*dsa_verify_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *);
 
 static int fail(const char *step) {
     printf("LOADTEST FAIL %s\n", step);
     return 1;
 }
 
+/* ML-DSA-87 round trip with its own buffers (kept off main's frame). */
+static int mldsa_roundtrip(void *keypair, void *sign, void *verify) {
+    uint8_t seed[32] = {0}, rnd[32] = {0}, pk[2592], sk[4896], sig[4627];
+    uint8_t msg[3] = {'a', 'b', 'c'};
+    if (((dsa_keypair_fn)keypair)(seed, pk, sk) != 0) return fail("mldsa87-keypair");
+    if (((dsa_sign_fn)sign)(sk, msg, sizeof msg, NULL, 0, rnd, sig) != 0) return fail("mldsa87-sign");
+    if (((dsa_verify_fn)verify)(pk, msg, sizeof msg, NULL, 0, sig) != 0) return fail("mldsa87-verify");
+    msg[0] = (uint8_t)((unsigned)msg[0] ^ 1u);
+    if (((dsa_verify_fn)verify)(pk, msg, sizeof msg, NULL, 0, sig) != -1) return fail("mldsa87-reject");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     static const char *names[] = {"kcore_shake256",          "kcore_chains_hex",       "kcore_wots_address",
                                   "kcore_mlkem1024_keypair", "kcore_mlkem1024_encaps", "kcore_mlkem1024_decaps",
                                   "kcore_abi_version",       "kcore_mlkem768_keypair", "kcore_mlkem768_encaps",
-                                  "kcore_mlkem768_decaps",   "kcore_wots_address_v2"};
+                                  "kcore_mlkem768_decaps",   "kcore_wots_address_v2",  "kcore_mldsa87_keypair",
+                                  "kcore_mldsa87_sign",      "kcore_mldsa87_verify"};
     enum { NSYM = sizeof names / sizeof names[0] };
     static const char expect[] = "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f";
     void *sym[NSYM];
@@ -74,6 +92,7 @@ int main(int argc, char **argv) {
     if (((address_fn)sym[2])(key, addr1) != 0) return fail("address");
     if (((address_fn)sym[10])(key, addr2) != 0) return fail("address_v2");
     if (memcmp(addr1, addr2, sizeof addr1) == 0) return fail("address_v2-distinct");
+    if (mldsa_roundtrip(sym[11], sym[12], sym[13]) != 0) return 1;
     printf("LOADTEST ok\n");
     return 0;
 }

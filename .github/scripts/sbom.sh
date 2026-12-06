@@ -8,6 +8,7 @@ case "$OUT" in ''|/) echo "SBOM FAIL refusing OUT_DIR '$OUT'" >&2; exit 1 ;; esa
 VERSION="$(bash .github/scripts/check-version.sh | sed -n 's/^OK: version is \([^ ]*\).*/\1/p')"
 [ -n "$VERSION" ] || { echo "SBOM FAIL could not read the version" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT/gen"
-# No package manager: mlkem-native is the only third-party code, checked against the gitlink.
+# No package manager: mlkem-native and mldsa-native are the only third-party code, each checked
+# against its gitlink.
 python3 .github/scripts/sbom.py --name knishio-crypto-core --version "$VERSION" --type library \
   --components .github/sbom-components.json --out "$OUT"

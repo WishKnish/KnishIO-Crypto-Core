@@ -9,7 +9,9 @@
  * mlkem768.keygen) also pin the public key bytes every SDK derives from the same seed, and the ACVP
  * keygen cases pin both keys. The ACVP sections (NIST sample vectors) also check encapsulation and
  * decapsulation outputs, implicit rejection of modified ciphertexts, and that kcore refuses keys
- * that fail the FIPS 203 input checks (-1, outputs untouched). Finally the invalid-argument
+ * that fail the FIPS 203 input checks (-1, outputs untouched). ML-DSA-87 cases ("dseed", "dsk",
+ * "dpk") check seeded keygen, signing and verification, the ACVP keygen, signing (deterministic and
+ * hedged rnd) and verification sample vectors, and context binding. Finally the invalid-argument
  * contract: -1 and untouched outputs. Prints "SELFTEST ok <n>" or "SELFTEST FAIL <case id>".
  */
 #include "kcore.h"
@@ -135,6 +137,84 @@ static int check_acvp_dk(const struct mlkem_set *m, const char *line, const char
     return check_refusal(m->decaps(ct, sk, ss), valid, ss, sizeof ss, NULL, 0);
 }
 
+/* Variable-length hex field `name` (at most cap bytes) into out; its byte length in *n. 0 on success. */
+static int hex_var(const char *line, const char *name, uint8_t *out, size_t cap, size_t *n) {
+    size_t len = 0;
+    const char *v = vr_field(line, name, &len);
+    if (v == NULL || len % 2 != 0 || len / 2 > cap) return 1;
+    *n = len / 2;
+    return vr_unhex(v, len, out) != 0;
+}
+
+/* ML-DSA-87 keygen case. With "expect" (ACVP keygen) the public and secret key bytes are pinned.
+ * Otherwise (seeded cases with "rnd" and "msg"): keygen and signing are deterministic, the
+ * signature verifies, and a changed message (or, for an empty message, a changed signature byte)
+ * and a changed context are both rejected; a signature made under a context verifies only under it. */
+static int check_mldsa_seed(const char *line, const char *v, size_t len, const char *expect, size_t elen, char *hex,
+                            uint8_t *msg, size_t msgcap) {
+    uint8_t seed[KCORE_MLDSA_SEED], rnd[KCORE_MLDSA_RND];
+    uint8_t pk[KCORE_MLDSA87_PK], sk[KCORE_MLDSA87_SK], pk2[KCORE_MLDSA87_PK], sk2[KCORE_MLDSA87_SK];
+    uint8_t sig[KCORE_MLDSA87_SIG], sig2[KCORE_MLDSA87_SIG];
+    static const uint8_t ctx[2] = {'k', 'c'};
+    size_t msglen = 0, sklen = 0;
+    if (len != 2 * KCORE_MLDSA_SEED || vr_unhex(v, len, seed) != 0) return 1;
+    if (kcore_mldsa87_keypair(seed, pk, sk) != 0 || kcore_mldsa87_keypair(seed, pk2, sk2) != 0) return 1;
+    if (memcmp(pk, pk2, sizeof pk) != 0 || memcmp(sk, sk2, sizeof sk) != 0) return 1;
+    if (expect != NULL) {
+        const char *expect_sk = vr_field(line, "expect_sk", &sklen);
+        if (elen != 2 * sizeof pk || expect_sk == NULL || sklen != 2 * sizeof sk) return 1;
+        vr_tohex(pk, sizeof pk, hex);
+        if (memcmp(hex, expect, elen) != 0) return 1;
+        vr_tohex(sk, sizeof sk, hex);
+        return memcmp(hex, expect_sk, sklen) != 0;
+    }
+    if (hex_field(line, "rnd", rnd, sizeof rnd) != 0 || hex_var(line, "msg", msg, msgcap, &msglen) != 0) return 1;
+    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig) != 0) return 1;
+    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig2) != 0 || memcmp(sig, sig2, sizeof sig) != 0) return 1;
+    if (kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig) != 0) return 1;
+    if (kcore_mldsa87_verify(pk, msg, msglen, ctx, sizeof ctx, sig) != -1) return 1;
+    if (msglen > 0) {
+        msg[msglen - 1] = (uint8_t)((unsigned)msg[msglen - 1] ^ 1u);
+        int rc = kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig);
+        msg[msglen - 1] = (uint8_t)((unsigned)msg[msglen - 1] ^ 1u);
+        if (rc != -1) return 1;
+    } else {
+        sig2[sizeof sig2 / 2] = (uint8_t)((unsigned)sig2[sizeof sig2 / 2] ^ 1u);
+        if (kcore_mldsa87_verify(pk, msg, 0, NULL, 0, sig2) != -1) return 1;
+    }
+    if (kcore_mldsa87_sign(sk, msg, msglen, ctx, sizeof ctx, rnd, sig2) != 0) return 1;
+    if (kcore_mldsa87_verify(pk, msg, msglen, ctx, sizeof ctx, sig2) != 0) return 1;
+    return kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig2) != -1;
+}
+
+/* ML-DSA-87 ACVP signing case (dsk, msg, ctx, rnd, expect). */
+static int check_mldsa_sign(const char *line, const char *v, size_t len, const char *expect, size_t elen, char *hex,
+                            uint8_t *msg, size_t msgcap) {
+    uint8_t sk[KCORE_MLDSA87_SK], rnd[KCORE_MLDSA_RND], ctx[KCORE_MLDSA_CTX_MAX], sig[KCORE_MLDSA87_SIG];
+    size_t msglen = 0, ctxlen = 0;
+    if (len != 2 * sizeof sk || vr_unhex(v, len, sk) != 0) return 1;
+    if (hex_field(line, "rnd", rnd, sizeof rnd) != 0 || hex_var(line, "msg", msg, msgcap, &msglen) != 0) return 1;
+    if (hex_var(line, "ctx", ctx, sizeof ctx, &ctxlen) != 0) return 1;
+    if (expect == NULL || elen != 2 * sizeof sig) return 1;
+    if (kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd, sig) != 0) return 1;
+    vr_tohex(sig, sizeof sig, hex);
+    return memcmp(hex, expect, elen) != 0;
+}
+
+/* ML-DSA-87 ACVP verification case (dpk, msg, ctx, sig, valid). A public key or signature of the
+ * wrong size must be rejected; the library is only called with well-sized inputs. */
+static int check_mldsa_verify(const char *line, const char *v, size_t len, uint8_t *msg, size_t msgcap) {
+    uint8_t pk[KCORE_MLDSA87_PK], ctx[KCORE_MLDSA_CTX_MAX], sig[KCORE_MLDSA87_SIG + 64];
+    size_t msglen = 0, ctxlen = 0, siglen = 0;
+    int valid = valid_field(line);
+    if (valid < 0) return 1;
+    if (hex_var(line, "msg", msg, msgcap, &msglen) != 0 || hex_var(line, "ctx", ctx, sizeof ctx, &ctxlen) != 0) return 1;
+    if (hex_var(line, "sig", sig, sizeof sig, &siglen) != 0) return 1;
+    if (len != 2 * sizeof pk || siglen != KCORE_MLDSA87_SIG) return valid != 0;
+    if (vr_unhex(v, len, pk) != 0) return 1;
+    return (kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig) == 0) != (valid == 1);
+}
+
 static int check_contract(void) {
     char chunk[129];
     char copy[129];
@@ -165,6 +245,24 @@ static int check_contract(void) {
     memset(addr, 'z', sizeof addr);
     if (kcore_wots_address_v2(key, addr) != -1 || addr[0] != 'z' || addr[63] != 'z') return 1;
     if (kcore_wots_address_v2(NULL, addr) != -1 || kcore_wots_address_v2(key, NULL) != -1) return 1;
+    /* ML-DSA-87: NULL pointers, a NULL message or context with a non-zero length, and a 256-byte
+     * context are refused, and the outputs stay untouched. */
+    uint8_t seed[KCORE_MLDSA_SEED] = {0}, rnd[KCORE_MLDSA_RND] = {0}, ctx[KCORE_MLDSA_CTX_MAX + 1] = {0};
+    uint8_t pk[KCORE_MLDSA87_PK], sk[KCORE_MLDSA87_SK], sig[KCORE_MLDSA87_SIG];
+    memset(pk, 0xA5, sizeof pk);
+    memset(sk, 0xA5, sizeof sk);
+    memset(sig, 0xA5, sizeof sig);
+    if (kcore_mldsa87_keypair(NULL, pk, sk) != -1 || kcore_mldsa87_keypair(seed, NULL, sk) != -1) return 1;
+    if (kcore_mldsa87_keypair(seed, pk, NULL) != -1 || pk[0] != 0xA5 || pk[sizeof pk - 1] != 0xA5) return 1;
+    if (kcore_mldsa87_sign(sk, (const uint8_t *)"m", 1, ctx, sizeof ctx, rnd, sig) != -1) return 1;
+    if (kcore_mldsa87_sign(sk, NULL, 1, NULL, 0, rnd, sig) != -1) return 1;
+    if (kcore_mldsa87_sign(sk, (const uint8_t *)"m", 1, NULL, 1, rnd, sig) != -1) return 1;
+    if (kcore_mldsa87_sign(sk, (const uint8_t *)"m", 1, NULL, 0, NULL, sig) != -1) return 1;
+    if (kcore_mldsa87_sign(NULL, (const uint8_t *)"m", 1, NULL, 0, rnd, sig) != -1) return 1;
+    if (sig[0] != 0xA5 || sig[sizeof sig - 1] != 0xA5) return 1;
+    if (kcore_mldsa87_verify(NULL, (const uint8_t *)"m", 1, NULL, 0, sig) != -1) return 1;
+    if (kcore_mldsa87_verify(pk, (const uint8_t *)"m", 1, NULL, 0, NULL) != -1) return 1;
+    if (kcore_mldsa87_verify(pk, (const uint8_t *)"m", 1, ctx, sizeof ctx, sig) != -1) return 1;
     return 0;
 }
 
@@ -245,6 +343,12 @@ int main(int argc, char **argv) {
             if (kcore_shake256(in, len / 2, out, (size_t)outlen) != 0) return fail(id, idlen);
             vr_tohex(out, (size_t)outlen, hex);
             if (memcmp(hex, expect, elen) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "dseed", &len)) != NULL) {
+            if (check_mldsa_seed(line, v, len, expect, elen, hex, in, IN_CAP) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "dsk", &len)) != NULL) {
+            if (check_mldsa_sign(line, v, len, expect, elen, hex, in, IN_CAP) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "dpk", &len)) != NULL) {
+            if (check_mldsa_verify(line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
         } else {
             return fail(id, idlen);
         }

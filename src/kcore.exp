@@ -9,3 +9,6 @@ _kcore_mlkem768_keypair
 _kcore_mlkem768_encaps
 _kcore_mlkem768_decaps
 _kcore_wots_address_v2
+_kcore_mldsa87_keypair
+_kcore_mldsa87_sign
+_kcore_mldsa87_verify

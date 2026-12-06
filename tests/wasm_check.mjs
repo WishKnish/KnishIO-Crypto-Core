@@ -1,25 +1,28 @@
 // wasm_check.mjs <kcore.wasm> [<differential.json>]
 //
 // Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the export set (the
-// eleven kcore_* functions plus malloc/free), kcore_abi_version() == 1, SHAKE256("") -> 32 bytes
-// against the canonical vector, and ML-KEM-1024 and ML-KEM-768 keypair/encaps/decaps round trips.
-// With the selftest vectors (tests/gen_vectors.py output) it also runs every canonical.mlkem case
-// (the public key from the case's seed must equal the byte-frozen cross-SDK key) and every acvp case
-// (NIST ACVP sample vectors), with the same expectations as tests/kcore_selftest.c.
+// fourteen kcore_* functions plus malloc/free), kcore_abi_version() == 1, SHAKE256("") -> 32 bytes
+// against the canonical vector, ML-KEM-1024 and ML-KEM-768 keypair/encaps/decaps round trips, and an
+// ML-DSA-87 keypair/sign/verify round trip. With the selftest vectors (tests/gen_vectors.py output)
+// it also runs every canonical.mlkem case (the public key from the case's seed must equal the
+// byte-frozen cross-SDK key) and every acvp case (NIST ACVP sample vectors, including ML-DSA-87
+// keygen, signing and verification), with the same expectations as tests/kcore_selftest.c.
 // Prints "WASMCHECK ok" (exit 0) or "WASMCHECK FAIL <step>" (exit 1).
 import { readFileSync } from 'node:fs'
 import { WASI } from 'node:wasi'
 
 const NAMES = [
-  'kcore_abi_version', 'kcore_chains_hex', 'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
-  'kcore_mlkem1024_keypair', 'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_keypair',
-  'kcore_shake256', 'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
+  'kcore_abi_version', 'kcore_chains_hex', 'kcore_mldsa87_keypair', 'kcore_mldsa87_sign', 'kcore_mldsa87_verify',
+  'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps', 'kcore_mlkem1024_keypair', 'kcore_mlkem768_decaps',
+  'kcore_mlkem768_encaps', 'kcore_mlkem768_keypair', 'kcore_shake256', 'kcore_wots_address',
+  'kcore_wots_address_v2', 'malloc', 'free'
 ]
 // Entry points and key/ciphertext lengths per parameter set; a case without "set" is ML-KEM-1024.
 const SETS = {
   1024: { pk: 1568, sk: 3168, ct: 1568, keypair: 'kcore_mlkem1024_keypair', encaps: 'kcore_mlkem1024_encaps', decaps: 'kcore_mlkem1024_decaps' },
   768: { pk: 1184, sk: 2400, ct: 1088, keypair: 'kcore_mlkem768_keypair', encaps: 'kcore_mlkem768_encaps', decaps: 'kcore_mlkem768_decaps' }
 }
+const DSA = { pk: 2592, sk: 4896, sig: 4627 }
 const EMPTY_32 = '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
 
 function fail (step) {
@@ -80,6 +83,31 @@ for (const [name, s] of Object.entries(SETS)) {
 const write = (p, hex) => new Uint8Array(ex.memory.buffer, p, hex.length / 2).set(Buffer.from(hex, 'hex'))
 const fill = (p, n, byte) => new Uint8Array(ex.memory.buffer, p, n).fill(byte)
 const hexAt = (p, n) => read(p, n).toString('hex')
+
+// ML-DSA-87 buffers; messages and contexts get a region of their own per call.
+const dseed = alloc(32)
+const drnd = alloc(32)
+const dpk = alloc(DSA.pk)
+const dsk = alloc(DSA.sk)
+const dsig = alloc(DSA.sig)
+/** Copies hex into a fresh region (at least 1 byte) and returns [ptr, length]. */
+const region = (hex) => {
+  const n = hex.length / 2
+  const p = alloc(Math.max(n, 1))
+  write(p, hex)
+  return [p, n]
+}
+fill(dseed, 32, 0)
+fill(drnd, 32, 0)
+{
+  const [m, mlen] = region('616263')
+  if (ex.kcore_mldsa87_keypair(dseed, dpk, dsk) !== 0) fail('mldsa87 keypair')
+  if (ex.kcore_mldsa87_sign(dsk, m, mlen, 0, 0, drnd, dsig) !== 0) fail('mldsa87 sign')
+  if (ex.kcore_mldsa87_verify(dpk, m, mlen, 0, 0, dsig) !== 0) fail('mldsa87 verify')
+  write(m, '616264')
+  if (ex.kcore_mldsa87_verify(dpk, m, mlen, 0, 0, dsig) !== -1) fail('mldsa87 reject')
+  ex.free(m)
+}
 
 // Key-check cases: 0 for a valid key; for an invalid key -1 with the 0xA5-filled outputs untouched.
 function refusal (c, rc, outputs) {
@@ -148,7 +176,37 @@ if (process.argv[3]) {
     ex.free(pin)
     ex.free(pout)
   }
+  for (const c of acvp.dkeygen) {
+    write(dseed, c.dseed)
+    if (ex.kcore_mldsa87_keypair(dseed, dpk, dsk) !== 0) fail(`${c.id} keypair`)
+    if (hexAt(dpk, DSA.pk) !== c.expect) fail(`${c.id} pubkey`)
+    if (hexAt(dsk, DSA.sk) !== c.expect_sk) fail(`${c.id} seckey`)
+  }
+  for (const c of acvp.dsign) {
+    const [m, mlen] = region(c.msg)
+    const [x, xlen] = region(c.ctx)
+    write(dsk, c.dsk)
+    write(drnd, c.rnd)
+    if (ex.kcore_mldsa87_sign(dsk, m, mlen, x, xlen, drnd, dsig) !== 0) fail(`${c.id} sign`)
+    if (hexAt(dsig, DSA.sig) !== c.expect) fail(`${c.id} signature`)
+    ex.free(m)
+    ex.free(x)
+  }
+  for (const c of acvp.dverify) {
+    if (c.dpk.length !== 2 * DSA.pk || c.sig.length !== 2 * DSA.sig) {
+      if (c.valid !== 0) fail(`${c.id} size`)
+      continue
+    }
+    const [m, mlen] = region(c.msg)
+    const [x, xlen] = region(c.ctx)
+    write(dpk, c.dpk)
+    write(dsig, c.sig)
+    const ok = ex.kcore_mldsa87_verify(dpk, m, mlen, x, xlen, dsig) === 0
+    if (ok !== (c.valid === 1)) fail(`${c.id} verify`)
+    ex.free(m)
+    ex.free(x)
+  }
 }
-for (const p of [out, seed, coins, pk, sk, ct, ss, dss]) ex.free(p)
+for (const p of [out, seed, coins, pk, sk, ct, ss, dss, dseed, drnd, dpk, dsk, dsig]) ex.free(p)
 
 console.log('WASMCHECK ok')

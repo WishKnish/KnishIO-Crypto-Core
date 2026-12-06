@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(KnishIO-Crypto-Core
-    VERSION 0.2.1
-    DESCRIPTION "KnishIO shared crypto core: SHAKE256, WOTS+ chains, ML-KEM-1024"
+    VERSION 0.3.0
+    DESCRIPTION "KnishIO shared crypto core: SHAKE256, WOTS+ chains, ML-KEM-1024/768, ML-DSA-87"
     LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
@@ -19,13 +19,17 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(KCORE_BUILD_TESTS "Build the selftest, loadtest and export checks" OFF)
-option(KCORE_PORTABLE "mlkem-native as portable C, no assembly" OFF)
+option(KCORE_PORTABLE "mlkem-native and mldsa-native as portable C, no assembly" OFF)
 # Toolchains whose executables cannot dlopen (static musl) set this OFF.
 option(KCORE_BUILD_LOADTEST "Build the dlopen/LoadLibrary loader test" ON)
 
 set(KCORE_MLKEM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/mlkem-native/mlkem)
 if(NOT EXISTS ${KCORE_MLKEM_DIR}/mlkem_native.c)
     message(FATAL_ERROR "external/mlkem-native is missing: run git submodule update --init")
+endif()
+set(KCORE_MLDSA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/mldsa-native/mldsa)
+if(NOT EXISTS ${KCORE_MLDSA_DIR}/mldsa_native.c)
+    message(FATAL_ERROR "external/mldsa-native is missing: run git submodule update --init")
 endif()
 
 # --- backend selection -------------------------------------------------------------------------
@@ -55,15 +59,16 @@ if(KCORE_NATIVE)
     message(STATUS "kcore backend: native")
     enable_language(ASM)
     string(APPEND CMAKE_ASM_FLAGS " ${CMAKE_C_FLAGS}")
-    set(KCORE_ASM_SOURCES src/mlkem_multilevel_asm.S)
-    set(KCORE_BACKEND_DEFS MLK_CONFIG_USE_NATIVE_BACKEND_ARITH MLK_CONFIG_USE_NATIVE_BACKEND_FIPS202)
+    set(KCORE_ASM_SOURCES src/mlkem_multilevel_asm.S src/mldsa_native_asm.S)
+    set(KCORE_BACKEND_DEFS MLK_CONFIG_USE_NATIVE_BACKEND_ARITH MLK_CONFIG_USE_NATIVE_BACKEND_FIPS202
+        MLD_CONFIG_USE_NATIVE_BACKEND_ARITH MLD_CONFIG_USE_NATIVE_BACKEND_FIPS202)
 else()
     message(STATUS "kcore backend: portable")
     set(KCORE_ASM_SOURCES "")
     set(KCORE_BACKEND_DEFS KCORE_PORTABLE)
 endif()
 
-set(KCORE_SOURCES src/kcore.c src/mlkem_multilevel.c ${KCORE_ASM_SOURCES})
+set(KCORE_SOURCES src/kcore.c src/mlkem_multilevel.c src/mldsa_native_unit.c ${KCORE_ASM_SOURCES})
 
 function(kcore_configure target)
     target_compile_definitions(${target} PRIVATE
@@ -71,12 +76,17 @@ function(kcore_configure target)
         MLK_CONFIG_NO_SUPERCOP=1
         MLK_CONFIG_NO_RANDOMIZED_API=1
         [[MLK_CONFIG_FILE="kcore_mlkem_config.h"]]
+        MLD_CONFIG_NO_RANDOMIZED_API=1
+        [[MLD_CONFIG_FILE="kcore_mldsa_config.h"]]
         ${KCORE_BACKEND_DEFS})
     target_include_directories(${target}
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
             ${KCORE_MLKEM_DIR}/src
             ${KCORE_MLKEM_DIR}
+            # After mlkem-native's: kcore_mlkem_config.h resolves "src/sys.h" through this list.
+            ${KCORE_MLDSA_DIR}/src
+            ${KCORE_MLDSA_DIR}
         PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)

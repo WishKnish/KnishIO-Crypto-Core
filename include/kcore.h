@@ -1,6 +1,11 @@
 /*
- * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains), ML-KEM-1024).
+ * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
+ * ML-KEM-1024/768, ML-DSA-87).
  * Every function returns 0 on success and -1 on invalid arguments; on -1 no output is touched.
+ *
+ * Stack: the ML-DSA-87 calls use about 73 KiB (keypair), 110 KiB (sign) and 68 KiB (verify) of
+ * stack (MLD_TOTAL_ALLOC_87_* in mldsa-native plus the wrappers' own buffers); call them on a
+ * thread with at least 256 KiB.
  */
 #ifndef KCORE_H
 #define KCORE_H
@@ -13,9 +18,9 @@ extern "C" {
 #endif
 
 #define KCORE_VERSION_MAJOR 0
-#define KCORE_VERSION_MINOR 2
-#define KCORE_VERSION_PATCH 1
-#define KCORE_VERSION_STRING "0.2.1"
+#define KCORE_VERSION_MINOR 3
+#define KCORE_VERSION_PATCH 0
+#define KCORE_VERSION_STRING "0.3.0"
 #define KCORE_ABI_VERSION 1
 
 #if defined(_WIN32)
@@ -39,6 +44,13 @@ extern "C" {
 #define KCORE_MLKEM_SS 32
 #define KCORE_MLKEM_SEED 64
 #define KCORE_MLKEM_COINS 32
+
+#define KCORE_MLDSA87_PK 2592
+#define KCORE_MLDSA87_SK 4896
+#define KCORE_MLDSA87_SIG 4627
+#define KCORE_MLDSA_SEED 32
+#define KCORE_MLDSA_RND 32
+#define KCORE_MLDSA_CTX_MAX 255
 
 /* Returns KCORE_ABI_VERSION; bindings refuse a library whose value differs from the one they were
  * written for. */
@@ -67,6 +79,18 @@ KCORE_API int kcore_mlkem768_keypair(const uint8_t seed[64], uint8_t pk[1184], u
 KCORE_API int kcore_mlkem768_encaps(const uint8_t pk[1184], const uint8_t coins[32], uint8_t ct[1088],
                                     uint8_t ss[32]);
 KCORE_API int kcore_mlkem768_decaps(const uint8_t ct[1088], const uint8_t sk[2400], uint8_t ss[32]);
+
+/* ML-DSA-87 (FIPS 204), pure variant. seed is the 32-byte key-generation seed (xi). */
+KCORE_API int kcore_mldsa87_keypair(const uint8_t seed[32], uint8_t pk[2592], uint8_t sk[4896]);
+/* Signs msg with context ctx (ctxlen 0..255; ctx may be NULL when ctxlen is 0; msg may be NULL when
+ * msglen is 0). rnd must be 32 fresh random bytes (hedged signing) or 32 zero bytes (the FIPS 204
+ * deterministic variant). */
+KCORE_API int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, size_t msglen, const uint8_t *ctx,
+                                 size_t ctxlen, const uint8_t rnd[32], uint8_t sig[4627]);
+/* Returns 0 when sig is a valid signature of msg under pk and ctx; -1 otherwise or on invalid
+ * arguments. */
+KCORE_API int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, size_t msglen, const uint8_t *ctx,
+                                   size_t ctxlen, const uint8_t sig[4627]);
 
 #ifdef __cplusplus
 }

@@ -9,3 +9,7 @@ KCORE_1 {
 KCORE_1.1 {
   global: kcore_wots_address_v2;
 } KCORE_1;
+
+KCORE_1.2 {
+  global: kcore_mldsa87_keypair; kcore_mldsa87_sign; kcore_mldsa87_verify;
+} KCORE_1.1;

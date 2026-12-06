@@ -3,8 +3,9 @@
 
 Writes <out-dir>/differential.json: seeded differential cases, a `canonical` section built from the
 cross-platform-test-vectors.json fixture, and an `acvp` section built from the acvp-kcore-vectors.json
-fixture (NIST ACVP sample vectors for ML-KEM-768/1024 and SHAKE-256), one case per line so that
-tests/kcore_selftest.c can read it without a JSON library. Each case carries its expected output.
+fixture (NIST ACVP sample vectors for ML-KEM-768/1024, ML-DSA-87 and SHAKE-256), one case per line so
+that tests/kcore_selftest.c can read it without a JSON library. Each case carries its expected output.
+ML-DSA cases are keyed "dseed" (keygen), "dsk" (signing) and "dpk" (verification).
 
 Usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> <out-dir>
 """
@@ -118,8 +119,16 @@ def acvp_cases(acvp):
                for t in mk["encapsulationKeyCheck"]]
     dkcheck = [dict(head("adk", t), dk=t["dk"], valid=1 if t["testPassed"] else 0)
                for t in mk["decapsulationKeyCheck"]]
+    mldsa = acvp["mldsa"]
+    dkeygen = [{"id": "adg87_%d" % t["tcId"], "dseed": t["seed"], "expect": t["pk"], "expect_sk": t["sk"]}
+               for t in mldsa["keyGen"]]
+    dsign = [{"id": "ads87_%d" % t["tcId"], "dsk": t["sk"], "msg": t["message"], "ctx": t["context"],
+              "rnd": t["rnd"], "expect": t["signature"]} for t in mldsa["sigGen"]]
+    dverify = [{"id": "adv87_%d" % t["tcId"], "dpk": t["pk"], "msg": t["message"], "ctx": t["context"],
+                "sig": t["signature"], "valid": 1 if t["testPassed"] else 0} for t in mldsa["sigVer"]]
     return [("shake", shake), ("keygen", keygen), ("encaps", encaps), ("decaps", decaps),
-            ("ekcheck", ekcheck), ("dkcheck", dkcheck)]
+            ("ekcheck", ekcheck), ("dkcheck", dkcheck), ("dkeygen", dkeygen), ("dsign", dsign),
+            ("dverify", dverify)]
 
 
 def main():
@@ -171,6 +180,9 @@ def main():
     for i in range(20):
         key = rand_hex(rng, 4096)
         address_cases.append({"id": "a2_%d" % i, "key": key, "expect": address(key)})
+    # ML-DSA-87 seeded round trips, drawn last for the same reason.
+    mldsa_cases = [{"id": "d%d" % i, "dseed": rand_hex(rng, 32), "rnd": rand_hex(rng, 32),
+                    "msg": rand_hex(rng, rng.randint(0, 300))} for i in range(40)]
 
     canon_shake = []
     for i, t in enumerate(vectors["shake256"]["tests"]):
@@ -223,6 +235,7 @@ def main():
         block("chains", chain_cases),
         block("address", address_cases),
         block("mlkem", mlkem_cases),
+        block("mldsa", mldsa_cases),
         '"canonical":{\n' + ",\n".join([
             block("shake", canon_shake),
             block("address", canon_address),
@@ -235,10 +248,11 @@ def main():
     with open(os.path.join(out_dir, "differential.json"), "w", encoding="utf-8") as f:
         f.write(doc)
 
-    print("vectors: shake=%d chains=%d address=%d mlkem=%d canonical=%d/%d/%d/%d acvp=%d/%d/%d/%d/%d/%d" % (
-        len(shake_cases), len(chain_cases), len(address_cases), len(mlkem_cases),
-        len(canon_shake), len(canon_address), len(canon_chains), len(canon_mlkem),
-        *(len(cases) for _, cases in acvp)))
+    print("vectors: shake=%d chains=%d address=%d mlkem=%d mldsa=%d canonical=%d/%d/%d/%d "
+          "acvp=%d/%d/%d/%d/%d/%d/%d/%d/%d" % (
+              len(shake_cases), len(chain_cases), len(address_cases), len(mlkem_cases), len(mldsa_cases),
+              len(canon_shake), len(canon_address), len(canon_chains), len(canon_mlkem),
+              *(len(cases) for _, cases in acvp)))
     return 0
 
 

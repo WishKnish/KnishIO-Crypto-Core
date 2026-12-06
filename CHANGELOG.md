@@ -12,15 +12,29 @@ in the KnishIOClientSDK monorepo.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-05
+
 ### Added
 
+- ML-DSA-87 (FIPS 204, pure variant) on [mldsa-native](https://github.com/pq-code-package/mldsa-native)
+  v2.1.0 (commit `c9999d77`), vendored as the submodule `external/mldsa-native` and compiled under
+  the kcore-private namespace `kcmld`: `kcore_mldsa87_keypair(seed[32], pk, sk)`,
+  `kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd[32], sig)` and
+  `kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig)`. As for ML-KEM, the caller supplies all
+  randomness: `rnd` is 32 fresh random bytes (hedged) or 32 zero bytes (FIPS 204 deterministic). The
+  three symbols are a new ELF version node `KCORE_1.2`; `KCORE_ABI_VERSION` stays 1, so bindings
+  written for 0.2.x keep loading this library. The ML-DSA calls need about 110 KiB of stack; the
+  wasm32 build reserves a 1 MiB stack.
+- Release packages carry `LICENSE-mlkem-native` and `LICENSE-mldsa-native`.
 - The selftest and the WASM check run NIST's published ACVP sample vectors
   (`tests/fixtures/acvp-kcore-vectors.json`, vendored from the monorepo master): ML-KEM-768 and
   ML-KEM-1024 key generation (both keys), encapsulation, decapsulation including modified-ciphertext
   implicit rejection, and the FIPS 203 encapsulation- and decapsulation-key checks (an invalid key
-  returns -1 and leaves the outputs untouched), plus byte-aligned SHAKE-256 cases. Passing these
-  sample vectors is not a CAVP validation. `tests/gen_vectors.py` takes the fixture as a new second
-  argument. Library code and the ABI are unchanged.
+  returns -1 and leaves the outputs untouched), plus byte-aligned SHAKE-256 cases, and ML-DSA-87 key
+  generation (both keys), deterministic and hedged signing (pure, external interface, with context)
+  and verification. Passing these sample vectors is not a CAVP validation. `tests/gen_vectors.py`
+  takes the fixture as a new second argument; the 40 seeded ML-DSA cases are drawn after every
+  earlier case, so the existing seeded cases are unchanged.
 
 ### Fixed
 
@@ -79,7 +93,8 @@ in the KnishIOClientSDK monorepo.
 - CI on real runners (Linux x64/arm64, macOS arm64/x86_64, Windows x64) and a tag-triggered
   GitHub Release workflow.
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...HEAD
+[Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.3.0...HEAD
+[0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.3.0
 [0.2.1]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.0...0.2.1
 [0.2.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/releases/tag/0.1.0
