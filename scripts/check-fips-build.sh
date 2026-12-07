@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # check-fips-build.sh <libkcore-fips.so> <kcore_fips_check> <module-prefix>
 #
 # Checks of a built libkcore-fips (KCORE_BACKEND=openssl-fips) against the module installed in

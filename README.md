@@ -116,4 +116,5 @@ The design, the bake-off that chose it and the cross-build proof are in
 
 ## License
 
-GPL-3.0; see `LICENSE`.
+GPL-3.0-or-later; see `LICENSE`. A commercial licence for proprietary products is in preparation
+from WishKnish Corp.; see `NOTICE`.

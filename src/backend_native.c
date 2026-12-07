@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore backend on mlkem-native v1.2.0 (ML-KEM-1024/768, and its FIPS 202 code for SHAKE256 and the
  * WOTS+ chains) and mldsa-native v2.1.0 (ML-DSA-87). The seam is src/kcore_backend.h.

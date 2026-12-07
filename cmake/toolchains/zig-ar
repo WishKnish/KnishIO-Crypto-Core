@@ -1,3 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # CMAKE_AR for the zig toolchains: CMake runs this path as a single program.
 exec zig ar "$@"

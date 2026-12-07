@@ -1,0 +1,20 @@
+Knish.IO Crypto Core
+Copyright (C) 2026 WishKnish Corp.
+
+This software is licensed under the GNU General Public License, version 3 or
+(at your option) any later version (GPL-3.0-or-later); see LICENSE.
+
+WishKnish Corp. is preparing a commercial licence for use in proprietary
+products.
+
+Third-party components
+----------------------
+
+mlkem-native (git submodule external/mlkem-native)
+  Licence: Apache-2.0 OR ISC OR MIT; see LICENSE-mlkem-native.
+
+mldsa-native (git submodule external/mldsa-native)
+  Licence: Apache-2.0 OR ISC OR MIT; see LICENSE-mldsa-native.
+
+The optional FIPS build (`libkcore-fips`) links OpenSSL 3.5.9 libcrypto statically.
+OpenSSL is licensed under Apache-2.0; its licence is in `LICENSE-openssl.txt` in that package.

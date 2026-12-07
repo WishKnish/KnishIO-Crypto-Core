@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * The private seam between kcore's API layer and the library that performs the cryptography.
  *

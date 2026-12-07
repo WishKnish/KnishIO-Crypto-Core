@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # KnishIO Crypto Core, FIPS build: package configuration.
 #
 # Target: KnishIO::kcore-fips (shared libkcore-fips.so, the kcore C ABI on the OpenSSL FIPS

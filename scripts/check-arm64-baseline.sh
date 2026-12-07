@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # check-arm64-baseline.sh <libkcore.a>
 #
 # The Linux arm64 and Android packages must run on Cortex-A72-class cores (no ARMv8.4 SHA3). The

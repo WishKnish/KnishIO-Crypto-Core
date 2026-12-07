@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore backend on the OpenSSL FIPS Provider (KCORE_BACKEND=openssl-fips, Linux). The seam is
  * src/kcore_backend.h.

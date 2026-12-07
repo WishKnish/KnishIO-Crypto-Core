@@ -381,7 +381,7 @@ jobs:
           cmake --install build-fips-package --prefix "$S"
           KCORE_FIPS_CONF="$P/module/ssl/kcore-fips.cnf" KCORE_FIPS_MODULE_DIR="$P/module/lib/ossl-modules" \
             bash packaging/check-fips-package.sh "$S" "$VERSION"
-          cp LICENSE README.md docs/FIPS-BACKEND.md fips/openssl.pin "$S/"
+          cp LICENSE NOTICE README.md docs/FIPS-BACKEND.md fips/openssl.pin "$S/"
           cp "$P/libcrypto/LICENSE-openssl.txt" "$S/"
           cp "$P/PROVENANCE.txt" "$S/PROVENANCE-ci.txt"
           python3 .github/scripts/shake256sums.py "$S"

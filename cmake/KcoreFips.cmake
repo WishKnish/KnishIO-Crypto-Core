@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # KCORE_BACKEND=openssl-fips: libkcore-fips, the kcore C ABI with every operation performed by the
 # OpenSSL FIPS Provider (src/backend_ossl.c). Included by CMakeLists.txt, which stops after it.
 # Linux only; docs/FIPS-BACKEND.md describes provisioning and use.

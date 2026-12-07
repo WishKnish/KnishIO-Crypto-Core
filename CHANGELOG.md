@@ -32,6 +32,10 @@ in the KnishIOClientSDK monorepo.
   the module's DRBG supplies the randomness. `docs/FIPS-BACKEND.md` covers provisioning, behaviour
   and wording. This does not make kcore a validated module. A new CI job builds and tests it on
   Ubuntu 24.04 x86-64; its package is a CI artifact and is not released.
+- `NOTICE` (copyright, licence and third-party components) ships in every release package and in
+  the `libkcore-fips` package. `SECURITY.md` (private vulnerability reporting, response times,
+  supported versions), `SUPPORT.md` (support policy and platforms) and `CONTRIBUTING.md`
+  (contributor licence agreement before merge) are new.
 
 ### Changed
 
@@ -39,6 +43,8 @@ in the KnishIOClientSDK monorepo.
   `src/backend_native.c` holds the mlkem-native and mldsa-native calls, and `src/kcore.c` keeps the
   argument checks, the temporary output buffers, wiping and the WOTS+ address. Outputs, the existing
   symbols and their contracts are unchanged in the default build.
+- The licence is stated as GPL-3.0-or-later in the README, matching `LICENSE`; our source files
+  carry an SPDX identifier and a copyright line. No code changed.
 
 ## [0.3.0] — 2026-12-05
 
@@ -69,6 +75,11 @@ in the KnishIOClientSDK monorepo.
 - `hex_encode` (`src/kcore.c`) and the tests' `vr_tohex` (`tests/vecread.h`) shift and mask with
   unsigned operands, so the lint gate stays clean under clang-tidy 23, whose `bugprone-*` set now
   includes `bugprone-signed-bitwise`. Output is unchanged.
+
+### Notes
+
+- Not released. 0.3.0 was committed (`d652862`) but never tagged or packaged; its changes first
+  ship in 0.4.0.
 
 ## [0.2.1] — 2026-11-12
 
@@ -122,8 +133,8 @@ in the KnishIOClientSDK monorepo.
   GitHub Release workflow.
 
 [Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.4.0...HEAD
-[0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.3.0...0.4.0
-[0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.3.0
+[0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.4.0
+[0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/d652862
 [0.2.1]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.0...0.2.1
 [0.2.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/releases/tag/0.1.0

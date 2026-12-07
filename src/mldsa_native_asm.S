@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * KnishIO assembly unit for mldsa-native (FIPS 204), the companion of mldsa_native_unit.c: same
  * namespace, same parameter set. Compiled only when CMake selects the native backend

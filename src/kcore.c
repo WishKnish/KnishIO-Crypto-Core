@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore: the public API layer for SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
  * ML-KEM-1024/768 and ML-DSA-87.

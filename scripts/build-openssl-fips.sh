@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # build-openssl-fips.sh <prefix> [all|module|libcrypto]
 #
 # Builds the OpenSSL pieces the kcore FIPS build (KCORE_BACKEND=openssl-fips) needs, from the

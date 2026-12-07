@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore_fips_check <closed|fork|threads|bench|info>: checks of the FIPS build (KCORE_BACKEND=
  * openssl-fips) that the vector selftest cannot make. Linked against libkcore-fips.

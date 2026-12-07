@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * KnishIO multilevel compilation unit for mlkem-native (FIPS 203).
  * Compiles both ML-KEM-768 and ML-KEM-1024 into a single object file.

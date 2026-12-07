@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # check-needed.sh <shared-lib> <allowed-ERE>
 #
 # Every DT_NEEDED entry of the ELF shared library must match <allowed-ERE> (anchor it yourself,

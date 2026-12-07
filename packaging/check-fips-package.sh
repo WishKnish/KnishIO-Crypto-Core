@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # Consumer build gate for an installed libkcore-fips package (cmake --install of a
 # KCORE_BACKEND=openssl-fips build). Linux only.
 #

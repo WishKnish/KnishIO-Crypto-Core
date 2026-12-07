@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # check-glibc-floor.sh <max> <files...>
 #
 # Passes when the highest GLIBC_x.y symbol version referenced by any of the ELF files is <= <max>

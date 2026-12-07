@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * Minimal reader for <build>/vectors/differential.json as written by tests/gen_vectors.py: one case
  * per line, flat fields whose values are strings, integers or integer arrays. Not a JSON parser; it

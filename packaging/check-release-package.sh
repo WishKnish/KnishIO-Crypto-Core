@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # Consumer build gate for a KnishIO Crypto Core release package (an installed staging tree).
 #
 # usage: packaging/check-release-package.sh <stage-dir> <version>

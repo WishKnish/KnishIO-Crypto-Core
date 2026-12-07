@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # find_package consumer of an installed libkcore-fips package (KnishIOCryptoCoreFips), built by
 # packaging/check-fips-package.sh with -DCMAKE_PREFIX_PATH=<package> -DEXPECTED_VERSION=<ver>.
 # The program is the release consumer, ../consumer/main.c.

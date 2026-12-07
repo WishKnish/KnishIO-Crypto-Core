@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # run-dist-tests.sh <tests-dir> [<shared-lib>] [--expect-avx2]
 #
 # Runs an extracted kcore-tests-<version>-<target> bundle (POSIX sh: Alpine, CentOS 7, macOS, Git

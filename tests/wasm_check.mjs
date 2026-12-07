@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WishKnish Corp.
 // wasm_check.mjs <kcore.wasm> [<differential.json>]
 //
 // Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the export set (the

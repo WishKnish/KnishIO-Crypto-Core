@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # find_package consumer of an installed KnishIO Crypto Core package, built by
 # packaging/check-release-package.sh with -DCMAKE_PREFIX_PATH=<package> -DEXPECTED_VERSION=<ver>.
 cmake_minimum_required(VERSION 3.20)

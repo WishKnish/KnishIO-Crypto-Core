@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # check-exports.sh <file> <elf|macho|pe|wasm>
 #
 # Extracts the defined exported symbol names of a built kcore library and requires them to EQUAL

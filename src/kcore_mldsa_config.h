@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * mldsa-native configuration for kcore, used on every target as
  * -DMLD_CONFIG_FILE="kcore_mldsa_config.h": the upstream defaults plus the same two rules as

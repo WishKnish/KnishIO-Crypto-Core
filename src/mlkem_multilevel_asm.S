@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * KnishIO assembly unit for mlkem-native (FIPS 203), the companion of
  * mlkem_multilevel.c: same namespace, same multilevel build, and the

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 """fips_isolation.py <libkcore-fips.so>
 
 Loads libkcore-fips into a Python process that has already loaded its own OpenSSL (the ssl module)

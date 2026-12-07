@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore_isolation_host <libkcore-fips.so>: a stand-in for Node, which carries its own OpenSSL and
  * exports its symbols. Built with a different libcrypto linked in statically and exported

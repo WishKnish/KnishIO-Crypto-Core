@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # build-dist.sh <target> <version> <outdir>
 #
 # Builds one kcore distribution package:
@@ -148,7 +150,7 @@ wasm32)
     ;;
 esac
 
-cp LICENSE README.md "$P/"
+cp LICENSE NOTICE README.md "$P/"
 cp external/mlkem-native/LICENSE "$P/LICENSE-mlkem-native"
 cp external/mldsa-native/LICENSE "$P/LICENSE-mldsa-native"
 python3 .github/scripts/shake256sums.py "$P"

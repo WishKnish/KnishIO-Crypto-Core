@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 # kcore cross toolchain: zig 0.16.0, target x86_64-linux-musl, -mcpu=x86_64.
 # Used by scripts/build-dist.sh linux-x64-musl.
 set(CMAKE_SYSTEM_NAME Linux)

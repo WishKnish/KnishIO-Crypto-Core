@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 WishKnish Corp. */
 /*
  * KnishIO compilation unit for mldsa-native (FIPS 204), ML-DSA-87 only.
  * A single-level build: the API symbols are kcmld_keypair_internal, kcmld_signature_internal and
