@@ -263,6 +263,16 @@ static int check_contract(void) {
     if (kcore_mldsa87_verify(NULL, (const uint8_t *)"m", 1, NULL, 0, sig) != -1) return 1;
     if (kcore_mldsa87_verify(pk, (const uint8_t *)"m", 1, NULL, 0, NULL) != -1) return 1;
     if (kcore_mldsa87_verify(pk, (const uint8_t *)"m", 1, ctx, sizeof ctx, sig) != -1) return 1;
+    /* kcore_module_info: a NULL buffer, or one byte too short for the description and its NUL, is
+     * refused and left untouched; the default build reports no indicator. */
+    char info[KCORE_MODULE_INFO_MAX];
+    if (kcore_module_info(NULL, sizeof info) != -1 || kcore_module_info(info, sizeof info) != 0) return 1;
+    const char *nul = memchr(info, '\0', sizeof info);
+    if (nul == NULL || nul == info) return 1;
+    size_t infolen = (size_t)(nul - info);
+    memset(info, 'z', sizeof info);
+    if (kcore_module_info(info, infolen) != -1 || info[0] != 'z' || info[infolen - 1] != 'z') return 1;
+    if (kcore_fips_mode() == 0 && kcore_last_indicator() != -1) return 1;
     return 0;
 }
 

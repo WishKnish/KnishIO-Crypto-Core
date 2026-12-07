@@ -13,3 +13,7 @@ KCORE_1.1 {
 KCORE_1.2 {
   global: kcore_mldsa87_keypair; kcore_mldsa87_sign; kcore_mldsa87_verify;
 } KCORE_1.1;
+
+KCORE_1.3 {
+  global: kcore_fips_mode; kcore_last_indicator; kcore_module_info;
+} KCORE_1.2;

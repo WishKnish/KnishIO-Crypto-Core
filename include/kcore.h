@@ -1,7 +1,8 @@
 /*
  * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
  * ML-KEM-1024/768, ML-DSA-87).
- * Every function returns 0 on success and -1 on invalid arguments; on -1 no output is touched.
+ * Every function except kcore_abi_version, kcore_fips_mode and kcore_last_indicator returns 0 on
+ * success and -1 on invalid arguments; on -1 no output is touched.
  *
  * Stack: the ML-DSA-87 calls use about 73 KiB (keypair), 110 KiB (sign) and 68 KiB (verify) of
  * stack (MLD_TOTAL_ALLOC_87_* in mldsa-native plus the wrappers' own buffers); call them on a
@@ -18,9 +19,9 @@ extern "C" {
 #endif
 
 #define KCORE_VERSION_MAJOR 0
-#define KCORE_VERSION_MINOR 3
+#define KCORE_VERSION_MINOR 4
 #define KCORE_VERSION_PATCH 0
-#define KCORE_VERSION_STRING "0.3.0"
+#define KCORE_VERSION_STRING "0.4.0"
 #define KCORE_ABI_VERSION 1
 
 #if defined(_WIN32)
@@ -51,6 +52,9 @@ extern "C" {
 #define KCORE_MLDSA_SEED 32
 #define KCORE_MLDSA_RND 32
 #define KCORE_MLDSA_CTX_MAX 255
+
+/* kcore_module_info never needs more than this many bytes, terminating NUL included. */
+#define KCORE_MODULE_INFO_MAX 256
 
 /* Returns KCORE_ABI_VERSION; bindings refuse a library whose value differs from the one they were
  * written for. */
@@ -91,6 +95,21 @@ KCORE_API int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, siz
  * arguments. */
 KCORE_API int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, size_t msglen, const uint8_t *ctx,
                                    size_t ctxlen, const uint8_t sig[4627]);
+
+/* Which library performs the cryptography (since 0.4.0).
+ * kcore_fips_mode: 0 in the default build (kcore's own mlkem-native and mldsa-native code); 1 in the
+ * FIPS build, where every operation is performed by the OpenSSL FIPS provider loaded at run time;
+ * 2 in the FIPS build's test-hooks variant (never shipped); -1 when the FIPS build could not load
+ * its provider, in which case every other call returns -1. */
+KCORE_API int kcore_fips_mode(void);
+/* The approved-service indicator ("fips-indicator") of the calling thread's last kcore call that
+ * performed cryptography: 1 approved, 0 not approved, -1 when the backend reports none (always -1
+ * in the default build). */
+KCORE_API int kcore_last_indicator(void);
+/* Writes a NUL-terminated description of the library that performs the cryptography (name,
+ * version, build) to out. cap must hold the description and its NUL; KCORE_MODULE_INFO_MAX always
+ * does. */
+KCORE_API int kcore_module_info(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

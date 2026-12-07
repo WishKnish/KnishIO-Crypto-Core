@@ -12,6 +12,22 @@ in the KnishIOClientSDK monorepo.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-07
+
+### Added
+
+- `kcore_fips_mode()`, `kcore_last_indicator()` and `kcore_module_info(out, cap)` (ELF version node
+  `KCORE_1.3`; `KCORE_ABI_VERSION` stays 1) report which library performs the cryptography. In this
+  build `kcore_fips_mode()` is 0, `kcore_last_indicator()` is -1 and the module description names
+  mlkem-native 1.2.0 and mldsa-native 2.1.0.
+
+### Changed
+
+- The cryptography moved behind a private backend interface (`src/kcore_backend.h`);
+  `src/backend_native.c` holds the mlkem-native and mldsa-native calls, and `src/kcore.c` keeps the
+  argument checks, the temporary output buffers, wiping and the WOTS+ address. Outputs, the existing
+  symbols and their contracts are unchanged.
+
 ## [0.3.0] — 2026-12-05
 
 ### Added
@@ -93,7 +109,8 @@ in the KnishIOClientSDK monorepo.
 - CI on real runners (Linux x64/arm64, macOS arm64/x86_64, Windows x64) and a tag-triggered
   GitHub Release workflow.
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.4.0...HEAD
+[0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.3.0
 [0.2.1]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.0...0.2.1
 [0.2.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.1.0...0.2.0

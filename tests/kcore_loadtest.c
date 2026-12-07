@@ -2,11 +2,13 @@
  * kcore_loadtest <shared-library-path>
  *
  * Loads libkcore dynamically the way every FFI binding does (dlopen / LoadLibraryA), resolves the
- * fourteen exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
+ * seventeen exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
  * SHAKE256("") -> 32 bytes (canonical vector empty_string_32_bytes), ML-KEM-1024 and ML-KEM-768
  * keypair/encaps/decaps round trips, the 16- and 64-chain WOTS+ addresses of one key, and an
- * ML-DSA-87 keypair/sign/verify round trip (and rejection of a changed message).
- * Prints "LOADTEST ok" or "LOADTEST FAIL <step>".
+ * ML-DSA-87 keypair/sign/verify round trip (and rejection of a changed message). It also checks the
+ * introspection calls: kcore_fips_mode() is 0, 1 or 2, kcore_module_info() writes a non-empty
+ * string, and the default build (mode 0) reports no indicator. Prints the mode and module, then
+ * "LOADTEST ok" or "LOADTEST FAIL <step>".
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -34,6 +36,7 @@ typedef int (*dsa_keypair_fn)(const uint8_t *, uint8_t *, uint8_t *);
 typedef int (*dsa_sign_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *,
                            uint8_t *);
 typedef int (*dsa_verify_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *);
+typedef int (*info_fn)(char *, size_t);
 
 static int fail(const char *step) {
     printf("LOADTEST FAIL %s\n", step);
@@ -57,12 +60,13 @@ int main(int argc, char **argv) {
                                   "kcore_mlkem1024_keypair", "kcore_mlkem1024_encaps", "kcore_mlkem1024_decaps",
                                   "kcore_abi_version",       "kcore_mlkem768_keypair", "kcore_mlkem768_encaps",
                                   "kcore_mlkem768_decaps",   "kcore_wots_address_v2",  "kcore_mldsa87_keypair",
-                                  "kcore_mldsa87_sign",      "kcore_mldsa87_verify"};
+                                  "kcore_mldsa87_sign",      "kcore_mldsa87_verify",   "kcore_fips_mode",
+                                  "kcore_last_indicator",    "kcore_module_info"};
     enum { NSYM = sizeof names / sizeof names[0] };
     static const char expect[] = "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f";
     void *sym[NSYM];
     uint8_t out[32], seed[64] = {0}, coins[32] = {0}, pk[1568], sk[3168], ct[1568], ss[32], dss[32];
-    char hex[65], key[64 * 128], addr1[64], addr2[64];
+    char hex[65], key[64 * 128], addr1[64], addr2[64], info[256];
 
     if (argc != 2) {
         fprintf(stderr, "usage: kcore_loadtest <shared-library-path>\n");
@@ -75,6 +79,10 @@ int main(int argc, char **argv) {
         if (sym[i] == NULL) return fail(names[i]);
     }
     if (((abi_fn)sym[6])() != 1) return fail("abi");
+    int mode = ((abi_fn)sym[14])();
+    if (mode < 0 || mode > 2) return fail("fips_mode");
+    if (((info_fn)sym[16])(info, sizeof info) != 0 || info[0] == '\0') return fail("module_info");
+    printf("LOADTEST mode %d module %s\n", mode, info);
     if (((shake_fn)sym[0])(NULL, 0, out, sizeof out) != 0) return fail("shake256");
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", out[i]);
     if (memcmp(hex, expect, 64) != 0) return fail("shake256-kat");
@@ -93,6 +101,7 @@ int main(int argc, char **argv) {
     if (((address_fn)sym[10])(key, addr2) != 0) return fail("address_v2");
     if (memcmp(addr1, addr2, sizeof addr1) == 0) return fail("address_v2-distinct");
     if (mldsa_roundtrip(sym[11], sym[12], sym[13]) != 0) return 1;
+    if (mode == 0 && ((abi_fn)sym[15])() != -1) return fail("last_indicator");
     printf("LOADTEST ok\n");
     return 0;
 }

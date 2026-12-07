@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(KnishIO-Crypto-Core
-    VERSION 0.3.0
+    VERSION 0.4.0
     DESCRIPTION "KnishIO shared crypto core: SHAKE256, WOTS+ chains, ML-KEM-1024/768, ML-DSA-87"
     LANGUAGES C)
 
@@ -68,7 +68,8 @@ else()
     set(KCORE_BACKEND_DEFS KCORE_PORTABLE)
 endif()
 
-set(KCORE_SOURCES src/kcore.c src/mlkem_multilevel.c src/mldsa_native_unit.c ${KCORE_ASM_SOURCES})
+set(KCORE_SOURCES src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c
+    ${KCORE_ASM_SOURCES})
 
 function(kcore_configure target)
     target_compile_definitions(${target} PRIVATE
@@ -242,7 +243,7 @@ endif()
 # Read-only (no --fix). Run: cmake --build build --target lint
 find_program(CLANG_TIDY_EXE NAMES clang-tidy HINTS /opt/homebrew/opt/llvm/bin)
 if(CLANG_TIDY_EXE)
-    set(KCORE_LINT_SOURCES src/kcore.c)
+    set(KCORE_LINT_SOURCES src/kcore.c src/backend_native.c)
     if(KCORE_BUILD_TESTS)
         list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c)
         if(KCORE_BUILD_LOADTEST)

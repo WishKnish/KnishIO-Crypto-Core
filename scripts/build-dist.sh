@@ -22,9 +22,10 @@ WASI_VERSION=34
 WASI_SHA256_x86_64_linux=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
 WASI_SHA256_arm64_macos=9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9
 ZIG_VERSION=0.16.0
-EXPORTS=(kcore_abi_version kcore_chains_hex kcore_mldsa87_keypair kcore_mldsa87_sign kcore_mldsa87_verify
-         kcore_mlkem1024_decaps kcore_mlkem1024_encaps kcore_mlkem1024_keypair kcore_mlkem768_decaps
-         kcore_mlkem768_encaps kcore_mlkem768_keypair kcore_shake256 kcore_wots_address kcore_wots_address_v2)
+EXPORTS=(kcore_abi_version kcore_chains_hex kcore_fips_mode kcore_last_indicator kcore_mldsa87_keypair
+         kcore_mldsa87_sign kcore_mldsa87_verify kcore_mlkem1024_decaps kcore_mlkem1024_encaps
+         kcore_mlkem1024_keypair kcore_mlkem768_decaps kcore_mlkem768_encaps kcore_mlkem768_keypair
+         kcore_module_info kcore_shake256 kcore_wots_address kcore_wots_address_v2)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
@@ -141,7 +142,8 @@ wasm32)
         '-DMLK_CONFIG_FILE="kcore_mlkem_config.h"' \
         -DMLD_CONFIG_NO_RANDOMIZED_API=1 '-DMLD_CONFIG_FILE="kcore_mldsa_config.h"' \
         -Wl,-z,stack-size=1048576 \
-        src/kcore.c src/mlkem_multilevel.c src/mldsa_native_unit.c -o "$P/kcore.wasm" "${exports[@]}"
+        src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c -o "$P/kcore.wasm" \
+        "${exports[@]}"
     cp include/kcore.h "$P/include/"
     ;;
 esac

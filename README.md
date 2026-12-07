@@ -13,8 +13,9 @@ through FFI: SHAKE256, WOTS+ chain walking, the WOTS+ address, ML-KEM-1024 and M
 
 ## API
 
-`include/kcore.h`. Every function except `kcore_abi_version` returns `0` on success and `-1` on
-invalid arguments; on `-1` no output buffer is touched.
+`include/kcore.h`. Every function except `kcore_abi_version`, `kcore_fips_mode` and
+`kcore_last_indicator` returns `0` on success and `-1` on invalid arguments; on `-1` no output buffer
+is touched.
 
 | Function | Contract |
 |---|---|
@@ -32,6 +33,9 @@ invalid arguments; on `-1` no output buffer is touched.
 | `kcore_mldsa87_keypair(seed[32], pk[2592], sk[4896])` | Deterministic ML-DSA-87 key generation from the 32-byte seed ξ. Since 0.3.0. |
 | `kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd[32], sig[4627])` | Pure ML-DSA-87 signing with context `ctx` (0..255 bytes; `NULL` when `ctxlen` is 0; `msg` may be `NULL` when `msglen` is 0). Since 0.3.0. |
 | `kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig[4627])` | `0` for a valid signature, `-1` for an invalid one or invalid arguments. Since 0.3.0. |
+| `int kcore_fips_mode(void)` | `0` in this build: kcore's own mlkem-native and mldsa-native code performs the cryptography. Since 0.4.0. |
+| `int kcore_last_indicator(void)` | The approved-service indicator of the calling thread's last call; `-1` (none) in this build. Since 0.4.0. |
+| `kcore_module_info(out, cap)` | Writes a NUL-terminated description of the library that performs the cryptography; `KCORE_MODULE_INFO_MAX` (256) bytes always suffice. Since 0.4.0. |
 
 `coins` must be fresh random bytes on every encapsulation (e.g. `os.urandom(32)`); repeating them
 against the same public key repeats the ciphertext and the shared secret. `rnd` must be fresh random
@@ -75,16 +79,16 @@ target can run tests, a test bundle (`kcore-tests-<version>-<target>.tar.gz`) th
 | `darwin-universal` | Xcode clang, `arm64;x86_64` | macOS 11.0; arm64 uses the SHA3 Keccak backend, x86_64 runtime AVX2 |
 | `windows-x64` | zig 0.16.0 `x86_64-windows-gnu` | baseline x86-64, runtime AVX2; imports KERNEL32 + the UCRT (`api-ms-win-crt-*`, in Windows 10+); `kcore.dll` + `kcore.dll.a` |
 | `android-arm64-v8a` | NDK r27d, `android-31`, `-march=armv8-a+crc+crypto` | API 31, 16 KiB page-aligned `LOAD` segments, unversioned `libkcore.so` |
-| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the fourteen functions plus `malloc`/`free`; 1 MiB stack |
+| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the seventeen functions plus `malloc`/`free`; 1 MiB stack |
 
 The NDK and wasi-sdk downloads are pinned by sha256 in `scripts/build-dist.sh`.
 
 ## Exports and dispatch
 
-- Shared libraries export exactly the fourteen API functions: `src/kcore.map` (ELF, symbol versions
-  `KCORE_1`, `KCORE_1.1` for `kcore_wots_address_v2` and `KCORE_1.2` for the ML-DSA functions),
-  `src/kcore.exp` (Mach-O), `dllexport` (PE). `scripts/check-exports.sh` requires the export set to
-  equal `scripts/exports.txt`.
+- Shared libraries export exactly the seventeen API functions: `src/kcore.map` (ELF, symbol versions
+  `KCORE_1`, `KCORE_1.1` for `kcore_wots_address_v2`, `KCORE_1.2` for the ML-DSA functions and
+  `KCORE_1.3` for the introspection functions), `src/kcore.exp` (Mach-O), `dllexport` (PE).
+  `scripts/check-exports.sh` requires the export set to equal `scripts/exports.txt`.
 - mlkem-native is compiled under the kcore-private namespace `kcmlk` (`kcmlk_*`, `kcmlk768_*`,
   `kcmlk1024_*`), not upstream's `mlkem` that the KnishIO C and C++ SDKs use, so `libkcore.a`
   defines no symbol that either SDK's static library defines (with `mlkem` they shared 84).

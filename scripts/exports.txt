@@ -1,5 +1,7 @@
 kcore_abi_version
 kcore_chains_hex
+kcore_fips_mode
+kcore_last_indicator
 kcore_mldsa87_keypair
 kcore_mldsa87_sign
 kcore_mldsa87_verify
@@ -9,6 +11,7 @@ kcore_mlkem1024_keypair
 kcore_mlkem768_decaps
 kcore_mlkem768_encaps
 kcore_mlkem768_keypair
+kcore_module_info
 kcore_shake256
 kcore_wots_address
 kcore_wots_address_v2

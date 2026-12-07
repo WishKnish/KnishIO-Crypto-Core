@@ -12,3 +12,6 @@ _kcore_wots_address_v2
 _kcore_mldsa87_keypair
 _kcore_mldsa87_sign
 _kcore_mldsa87_verify
+_kcore_fips_mode
+_kcore_last_indicator
+_kcore_module_info

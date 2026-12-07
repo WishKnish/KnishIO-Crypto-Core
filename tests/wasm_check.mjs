@@ -1,7 +1,8 @@
 // wasm_check.mjs <kcore.wasm> [<differential.json>]
 //
 // Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the export set (the
-// fourteen kcore_* functions plus malloc/free), kcore_abi_version() == 1, SHAKE256("") -> 32 bytes
+// seventeen kcore_* functions plus malloc/free), kcore_abi_version() == 1, kcore_fips_mode() == 0
+// with no indicator and a module description, SHAKE256("") -> 32 bytes
 // against the canonical vector, ML-KEM-1024 and ML-KEM-768 keypair/encaps/decaps round trips, and an
 // ML-DSA-87 keypair/sign/verify round trip. With the selftest vectors (tests/gen_vectors.py output)
 // it also runs every canonical.mlkem case (the public key from the case's seed must equal the
@@ -12,10 +13,10 @@ import { readFileSync } from 'node:fs'
 import { WASI } from 'node:wasi'
 
 const NAMES = [
-  'kcore_abi_version', 'kcore_chains_hex', 'kcore_mldsa87_keypair', 'kcore_mldsa87_sign', 'kcore_mldsa87_verify',
-  'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps', 'kcore_mlkem1024_keypair', 'kcore_mlkem768_decaps',
-  'kcore_mlkem768_encaps', 'kcore_mlkem768_keypair', 'kcore_shake256', 'kcore_wots_address',
-  'kcore_wots_address_v2', 'malloc', 'free'
+  'kcore_abi_version', 'kcore_chains_hex', 'kcore_fips_mode', 'kcore_last_indicator', 'kcore_mldsa87_keypair',
+  'kcore_mldsa87_sign', 'kcore_mldsa87_verify', 'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
+  'kcore_mlkem1024_keypair', 'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_keypair',
+  'kcore_module_info', 'kcore_shake256', 'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
 ]
 // Entry points and key/ciphertext lengths per parameter set; a case without "set" is ML-KEM-1024.
 const SETS = {
@@ -62,6 +63,18 @@ const read = (p, n) => Buffer.from(ex.memory.buffer.slice(p, p + n))
 const out = alloc(32)
 if (ex.kcore_shake256(0, 0, out, 32) !== 0) fail('shake256')
 if (read(out, 32).toString('hex') !== EMPTY_32) fail('shake256-kat')
+
+if (ex.kcore_fips_mode() !== 0) fail('fips_mode')
+if (ex.kcore_last_indicator() !== -1) fail('last_indicator')
+{
+  const info = alloc(256)
+  if (ex.kcore_module_info(info, 256) !== 0) fail('module_info')
+  const bytes = read(info, 256)
+  const end = bytes.indexOf(0)
+  if (end < 1 || !bytes.subarray(0, end).toString().startsWith('kcore native: ')) fail('module_info text')
+  if (ex.kcore_module_info(info, end) !== -1) fail('module_info cap')
+  ex.free(info)
+}
 
 const seed = alloc(64)
 const coins = alloc(32)
