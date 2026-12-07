@@ -1,0 +1,11 @@
+# KnishIO Crypto Core, FIPS build: package configuration.
+#
+# Target: KnishIO::kcore-fips (shared libkcore-fips.so, the kcore C ABI on the OpenSSL FIPS
+# Provider). libcrypto is inside the library; the provider itself is installed on the host
+# (docs/FIPS-BACKEND.md).
+
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/KnishIOCryptoCoreFipsTargets.cmake")
+
+check_required_components(KnishIOCryptoCoreFips)

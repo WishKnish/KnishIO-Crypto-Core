@@ -62,6 +62,7 @@ relocated install through all three consumer paths.
 | `KCORE_BUILD_TESTS` | `OFF` | Selftest, loadtest, export check and the vector generator (needs Python 3). |
 | `KCORE_PORTABLE` | `OFF` | mlkem-native and mldsa-native as portable C, no assembly. MSVC always builds this way. |
 | `KCORE_BUILD_LOADTEST` | `ON` | The dlopen/LoadLibrary loader test. The musl toolchains turn it off (static musl executables cannot `dlopen`). |
+| `KCORE_BACKEND` | `native` | `openssl-fips` builds `libkcore-fips` instead: the same ABI with every operation performed by the OpenSSL FIPS Provider (Linux; see `docs/FIPS-BACKEND.md`). |
 
 ## Distribution targets (tier 1)
 

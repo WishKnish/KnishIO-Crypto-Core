@@ -25,6 +25,27 @@ static int fail(const char *id, size_t idlen) {
     return 1;
 }
 
+/* kcore_fips_mode(): 0 default build, 1 FIPS build, 2 FIPS test-hooks build. In mode 1 the module
+ * draws encapsulation coins and non-zero ML-DSA rnd from its own DRBG, so cases that pin an output
+ * of caller randomness are counted in g_skipped instead of run; determinism checks of those calls
+ * become property checks (the outputs differ, and each decapsulates or verifies). */
+static int g_mode;
+static int g_skipped;
+
+/* After a successful call: 1 when the indicator differs from what the build must report. hooked:
+ * the call fed caller randomness to the module (encapsulation coins, a non-zero rnd), which only
+ * the test-hooks build does and the module reports as not approved. */
+static int bad_ind(int hooked) {
+    int want = g_mode == 0 ? -1 : (g_mode == 2 && hooked) ? 0 : 1;
+    return kcore_last_indicator() != want;
+}
+
+static int nonzero(const uint8_t *p, size_t n) {
+    uint8_t acc = 0;
+    for (size_t i = 0; i < n; i++) acc |= p[i];
+    return acc != 0;
+}
+
 /* One ML-KEM parameter set; pk_offset is where ek starts inside dk (384 * k). */
 struct mlkem_set {
     int (*keypair)(const uint8_t *seed, uint8_t *pk, uint8_t *sk);
@@ -37,14 +58,15 @@ static const struct mlkem_set MLKEM1024 = {kcore_mlkem1024_keypair, kcore_mlkem1
 static const struct mlkem_set MLKEM768 = {kcore_mlkem768_keypair, kcore_mlkem768_encaps, kcore_mlkem768_decaps,
                                           KCORE_MLKEM768_PK, KCORE_MLKEM768_SK, KCORE_MLKEM768_CT, 1152};
 
-/* Returns 0 when the set is deterministic, sk embeds pk, the optional expected pk and sk hex match,
- * and decaps(encaps) recovers the shared secret. hex needs room for 2 * m->sk characters. */
+/* Returns 0 when key generation is deterministic, sk embeds pk, the optional expected pk and sk hex
+ * match, encapsulation is deterministic (mode 1: two encapsulations differ) and decapsulation
+ * recovers each shared secret. hex needs room for 2 * m->sk characters. */
 static int check_mlkem(const struct mlkem_set *m, const uint8_t seed[64], const uint8_t coins[32],
                        const char *expect, size_t elen, const char *expect_sk, size_t sklen, char *hex) {
     uint8_t pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK], pk2[KCORE_MLKEM1024_PK], sk2[KCORE_MLKEM1024_SK];
     uint8_t ct[KCORE_MLKEM1024_CT], ct2[KCORE_MLKEM1024_CT];
     uint8_t ss[KCORE_MLKEM_SS], ss2[KCORE_MLKEM_SS], dss[KCORE_MLKEM_SS];
-    if (m->keypair(seed, pk, sk) != 0 || m->keypair(seed, pk2, sk2) != 0) return 1;
+    if (m->keypair(seed, pk, sk) != 0 || m->keypair(seed, pk2, sk2) != 0 || bad_ind(0)) return 1;
     if (memcmp(pk, pk2, m->pk) != 0 || memcmp(sk, sk2, m->sk) != 0) return 1;
     if (memcmp(sk + m->pk_offset, pk, m->pk) != 0) return 1;
     /* Canonical cases carry the byte-frozen public key (cross-SDK KAT); ACVP cases add sk. */
@@ -58,9 +80,14 @@ static int check_mlkem(const struct mlkem_set *m, const uint8_t seed[64], const 
         vr_tohex(sk, m->sk, hex);
         if (memcmp(hex, expect_sk, sklen) != 0) return 1;
     }
-    if (m->encaps(pk, coins, ct, ss) != 0 || m->encaps(pk, coins, ct2, ss2) != 0) return 1;
-    if (memcmp(ct, ct2, m->ct) != 0 || memcmp(ss, ss2, sizeof ss) != 0) return 1;
-    if (m->decaps(ct, sk, dss) != 0 || memcmp(dss, ss, sizeof ss) != 0) return 1;
+    if (m->encaps(pk, coins, ct, ss) != 0 || bad_ind(1) || m->encaps(pk, coins, ct2, ss2) != 0) return 1;
+    if (g_mode == 1) {
+        if (memcmp(ct, ct2, m->ct) == 0 || memcmp(ss, ss2, sizeof ss) == 0) return 1;
+        if (m->decaps(ct2, sk, dss) != 0 || memcmp(dss, ss2, sizeof ss) != 0) return 1;
+    } else if (memcmp(ct, ct2, m->ct) != 0 || memcmp(ss, ss2, sizeof ss) != 0) {
+        return 1;
+    }
+    if (m->decaps(ct, sk, dss) != 0 || bad_ind(0) || memcmp(dss, ss, sizeof ss) != 0) return 1;
     return 0;
 }
 
@@ -106,9 +133,13 @@ static int check_acvp_ek(const struct mlkem_set *m, const char *line, const char
     size_t ctlen = 0;
     if (eklen != 2 * m->pk || vr_unhex(ek, eklen, pk) != 0) return 1;
     if (vr_field(line, "ct", &ctlen) != NULL) {
+        if (g_mode == 1) { /* pins the output of caller coins */
+            g_skipped++;
+            return 0;
+        }
         if (hex_field(line, "coins", coins, sizeof coins) != 0) return 1;
         if (hex_field(line, "ct", want_ct, m->ct) != 0 || hex_field(line, "ss", want_ss, sizeof want_ss) != 0) return 1;
-        if (m->encaps(pk, coins, ct, ss) != 0) return 1;
+        if (m->encaps(pk, coins, ct, ss) != 0 || bad_ind(1)) return 1;
         return memcmp(ct, want_ct, m->ct) != 0 || memcmp(ss, want_ss, sizeof ss) != 0;
     }
     int valid = valid_field(line);
@@ -116,7 +147,8 @@ static int check_acvp_ek(const struct mlkem_set *m, const char *line, const char
     memset(coins, 0, sizeof coins);
     memset(ct, 0xA5, sizeof ct);
     memset(ss, 0xA5, sizeof ss);
-    return check_refusal(m->encaps(pk, coins, ct, ss), valid, ct, m->ct, ss, sizeof ss);
+    int rc = m->encaps(pk, coins, ct, ss);
+    return check_refusal(rc, valid, ct, m->ct, ss, sizeof ss) || (rc == 0 && bad_ind(1));
 }
 
 /* ACVP decapsulation (dk, ct, ss; includes modified ciphertexts) and decapsulation-key-check
@@ -127,14 +159,15 @@ static int check_acvp_dk(const struct mlkem_set *m, const char *line, const char
     if (dklen != 2 * m->sk || vr_unhex(dk, dklen, sk) != 0) return 1;
     if (vr_field(line, "ss", &sslen) != NULL) {
         if (hex_field(line, "ct", ct, m->ct) != 0 || hex_field(line, "ss", want_ss, sizeof want_ss) != 0) return 1;
-        if (m->decaps(ct, sk, ss) != 0) return 1;
+        if (m->decaps(ct, sk, ss) != 0 || bad_ind(0)) return 1;
         return memcmp(ss, want_ss, sizeof ss) != 0;
     }
     int valid = valid_field(line);
     if (valid < 0) return 1;
     memset(ct, 0, sizeof ct);
     memset(ss, 0xA5, sizeof ss);
-    return check_refusal(m->decaps(ct, sk, ss), valid, ss, sizeof ss, NULL, 0);
+    int rc = m->decaps(ct, sk, ss);
+    return check_refusal(rc, valid, ss, sizeof ss, NULL, 0) || (rc == 0 && bad_ind(0));
 }
 
 /* Variable-length hex field `name` (at most cap bytes) into out; its byte length in *n. 0 on success. */
@@ -147,9 +180,10 @@ static int hex_var(const char *line, const char *name, uint8_t *out, size_t cap,
 }
 
 /* ML-DSA-87 keygen case. With "expect" (ACVP keygen) the public and secret key bytes are pinned.
- * Otherwise (seeded cases with "rnd" and "msg"): keygen and signing are deterministic, the
- * signature verifies, and a changed message (or, for an empty message, a changed signature byte)
- * and a changed context are both rejected; a signature made under a context verifies only under it. */
+ * Otherwise (seeded cases with "rnd" and "msg"): keygen and signing are deterministic (mode 1 with a
+ * non-zero rnd: both signatures verify), the signature verifies, and a changed message (or, for an
+ * empty message, a changed signature byte) and a changed context are both rejected; a signature
+ * made under a context verifies only under it. */
 static int check_mldsa_seed(const char *line, const char *v, size_t len, const char *expect, size_t elen, char *hex,
                             uint8_t *msg, size_t msgcap) {
     uint8_t seed[KCORE_MLDSA_SEED], rnd[KCORE_MLDSA_RND];
@@ -158,7 +192,7 @@ static int check_mldsa_seed(const char *line, const char *v, size_t len, const c
     static const uint8_t ctx[2] = {'k', 'c'};
     size_t msglen = 0, sklen = 0;
     if (len != 2 * KCORE_MLDSA_SEED || vr_unhex(v, len, seed) != 0) return 1;
-    if (kcore_mldsa87_keypair(seed, pk, sk) != 0 || kcore_mldsa87_keypair(seed, pk2, sk2) != 0) return 1;
+    if (kcore_mldsa87_keypair(seed, pk, sk) != 0 || kcore_mldsa87_keypair(seed, pk2, sk2) != 0 || bad_ind(0)) return 1;
     if (memcmp(pk, pk2, sizeof pk) != 0 || memcmp(sk, sk2, sizeof sk) != 0) return 1;
     if (expect != NULL) {
         const char *expect_sk = vr_field(line, "expect_sk", &sklen);
@@ -169,9 +203,15 @@ static int check_mldsa_seed(const char *line, const char *v, size_t len, const c
         return memcmp(hex, expect_sk, sklen) != 0;
     }
     if (hex_field(line, "rnd", rnd, sizeof rnd) != 0 || hex_var(line, "msg", msg, msgcap, &msglen) != 0) return 1;
-    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig) != 0) return 1;
-    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig2) != 0 || memcmp(sig, sig2, sizeof sig) != 0) return 1;
-    if (kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig) != 0) return 1;
+    int hedged = nonzero(rnd, sizeof rnd);
+    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig) != 0 || bad_ind(hedged)) return 1;
+    if (kcore_mldsa87_sign(sk, msg, msglen, NULL, 0, rnd, sig2) != 0) return 1;
+    if (g_mode == 1 && hedged) {
+        if (kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig2) != 0) return 1;
+    } else if (memcmp(sig, sig2, sizeof sig) != 0) {
+        return 1;
+    }
+    if (kcore_mldsa87_verify(pk, msg, msglen, NULL, 0, sig) != 0 || bad_ind(0)) return 1;
     if (kcore_mldsa87_verify(pk, msg, msglen, ctx, sizeof ctx, sig) != -1) return 1;
     if (msglen > 0) {
         msg[msglen - 1] = (uint8_t)((unsigned)msg[msglen - 1] ^ 1u);
@@ -196,7 +236,12 @@ static int check_mldsa_sign(const char *line, const char *v, size_t len, const c
     if (hex_field(line, "rnd", rnd, sizeof rnd) != 0 || hex_var(line, "msg", msg, msgcap, &msglen) != 0) return 1;
     if (hex_var(line, "ctx", ctx, sizeof ctx, &ctxlen) != 0) return 1;
     if (expect == NULL || elen != 2 * sizeof sig) return 1;
-    if (kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd, sig) != 0) return 1;
+    int hedged = nonzero(rnd, sizeof rnd);
+    if (g_mode == 1 && hedged) { /* pins the output of a caller rnd */
+        g_skipped++;
+        return 0;
+    }
+    if (kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd, sig) != 0 || bad_ind(hedged)) return 1;
     vr_tohex(sig, sizeof sig, hex);
     return memcmp(hex, expect, elen) != 0;
 }
@@ -212,7 +257,8 @@ static int check_mldsa_verify(const char *line, const char *v, size_t len, uint8
     if (hex_var(line, "sig", sig, sizeof sig, &siglen) != 0) return 1;
     if (len != 2 * sizeof pk || siglen != KCORE_MLDSA87_SIG) return valid != 0;
     if (vr_unhex(v, len, pk) != 0) return 1;
-    return (kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig) == 0) != (valid == 1);
+    int rc = kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig);
+    return (rc == 0) != (valid == 1) || (rc == 0 && bad_ind(0));
 }
 
 static int check_contract(void) {
@@ -307,6 +353,14 @@ int main(int argc, char **argv) {
         printf("SELFTEST FAIL abi\n");
         return 1;
     }
+    char info[KCORE_MODULE_INFO_MAX];
+    g_mode = kcore_fips_mode();
+    if (kcore_module_info(info, sizeof info) != 0) info[0] = '\0';
+    fprintf(stderr, "mode %d module %s\n", g_mode, info);
+    if (g_mode < 0 || g_mode > 2) {
+        printf("SELFTEST FAIL module\n");
+        return 1;
+    }
 
     for (char *line = strtok(buf, "\n"); line != NULL; line = strtok(NULL, "\n")) {
         size_t idlen, len, elen = 0;
@@ -319,18 +373,22 @@ int main(int argc, char **argv) {
             int n = vr_counts(v, len, counts, 64);
             const char *chunks = vr_field(line, "chunks", &len);
             if (n <= 0 || chunks == NULL || len != (size_t)n * 128 || expect == NULL || elen != len) return fail(id, idlen);
+            int steps = 0;
+            for (int i = 0; i < n; i++) steps += counts[i];
             for (int ways = 1; ways <= 4; ways += 3) {
                 memcpy(work, chunks, len);
                 if (kcore_chains_hex(work, counts, (size_t)n, ways) != 0 || memcmp(work, expect, len) != 0) {
                     return fail(id, idlen);
                 }
+                /* No step, no module operation: no indicator. */
+                if (steps == 0 ? kcore_last_indicator() != -1 : bad_ind(0)) return fail(id, idlen);
             }
         } else if ((v = vr_field(line, "key", &len)) != NULL) {
             char addr[64];
             if ((len != 2048 && len != 8192) || expect == NULL || elen != 64) return fail(id, idlen);
             memcpy(work, v, len);
             int rc = len == 2048 ? kcore_wots_address(work, addr) : kcore_wots_address_v2(work, addr);
-            if (rc != 0 || memcmp(addr, expect, 64) != 0) return fail(id, idlen);
+            if (rc != 0 || bad_ind(0) || memcmp(addr, expect, 64) != 0) return fail(id, idlen);
         } else if ((v = vr_field(line, "ek", &len)) != NULL) {
             const struct mlkem_set *m = pick_set(line);
             if (m == NULL || check_acvp_ek(m, line, v, len) != 0) return fail(id, idlen);
@@ -350,7 +408,7 @@ int main(int argc, char **argv) {
             const char *data = vr_field(line, "in", &len);
             if (data == NULL || len / 2 > IN_CAP || vr_unhex(data, len, in) != 0 || expect == NULL) return fail(id, idlen);
             if (outlen < 1 || outlen > OUT_CAP || (size_t)outlen * 2 != elen) return fail(id, idlen);
-            if (kcore_shake256(in, len / 2, out, (size_t)outlen) != 0) return fail(id, idlen);
+            if (kcore_shake256(in, len / 2, out, (size_t)outlen) != 0 || bad_ind(0)) return fail(id, idlen);
             vr_tohex(out, (size_t)outlen, hex);
             if (memcmp(hex, expect, elen) != 0) return fail(id, idlen);
         } else if ((v = vr_field(line, "dseed", &len)) != NULL) {
@@ -373,6 +431,10 @@ int main(int argc, char **argv) {
         printf("SELFTEST FAIL contract\n");
         return 1;
     }
-    printf("SELFTEST ok %d\n", cases);
+    if (g_mode == 0) {
+        printf("SELFTEST ok %d\n", cases);
+    } else {
+        printf("SELFTEST ok %d mode %d skipped %d\n", cases, g_mode, g_skipped);
+    }
     return 0;
 }

@@ -1,0 +1,19 @@
+# OpenSSL sources for the kcore FIPS build (KCORE_BACKEND=openssl-fips), read by
+# scripts/build-openssl-fips.sh. Shell syntax: KEY=value, no spaces.
+#
+# MODULE: the OpenSSL FIPS Provider (fips.so) that performs the cryptography. Frozen at the version
+# CMVP certificate #5586 validates; it is built and installed on each host with the commands of the
+# certificate's security policy, section 11.1, and never shipped in a kcore package.
+#
+# LIBCRYPTO: the static libcrypto linked into libkcore-fips.so to load and call the module. It is
+# outside the module's boundary (security policy section 2.1: the boundary is fips.so and
+# fipsmodule.cnf), so it may follow later 3.5.x security releases, under the 7-day cooldown.
+#
+# Each sha256 equals the digest openssl.org publishes beside the tarball (<url>.sha256) and the
+# GitHub release asset digest; both read 2026-12-07.
+OPENSSL_MODULE_VERSION=3.5.9
+OPENSSL_MODULE_URL=https://www.openssl.org/source/openssl-3.5.9.tar.gz
+OPENSSL_MODULE_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+OPENSSL_LIBCRYPTO_VERSION=3.5.9
+OPENSSL_LIBCRYPTO_URL=https://www.openssl.org/source/openssl-3.5.9.tar.gz
+OPENSSL_LIBCRYPTO_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a

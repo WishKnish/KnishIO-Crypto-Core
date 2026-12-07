@@ -17,16 +17,28 @@ in the KnishIOClientSDK monorepo.
 ### Added
 
 - `kcore_fips_mode()`, `kcore_last_indicator()` and `kcore_module_info(out, cap)` (ELF version node
-  `KCORE_1.3`; `KCORE_ABI_VERSION` stays 1) report which library performs the cryptography. In this
-  build `kcore_fips_mode()` is 0, `kcore_last_indicator()` is -1 and the module description names
-  mlkem-native 1.2.0 and mldsa-native 2.1.0.
+  `KCORE_1.3`; `KCORE_ABI_VERSION` stays 1) report which library performs the cryptography. In the
+  default build `kcore_fips_mode()` is 0, `kcore_last_indicator()` is -1 and the module description
+  names mlkem-native 1.2.0 and mldsa-native 2.1.0.
+- `libkcore-fips`, a second build of the same C ABI (`-DKCORE_BACKEND=openssl-fips`, Linux) in which
+  SHAKE256, ML-KEM-768/1024 and ML-DSA-87 are performed by the OpenSSL FIPS Provider 3.5.9 (CMVP
+  certificate #5586), loaded at run time from a host installation made with
+  `scripts/build-openssl-fips.sh` (sources pinned in `fips/openssl.pin`). libcrypto 3.5.x is linked
+  in statically with its symbols hidden, so processes that carry their own OpenSSL (Python, Node)
+  do not change which code runs. The library contains no other cryptography: if the provider does
+  not load, is not the OpenSSL FIPS Provider of the pinned version (3.5.9) or its approved-mode
+  settings are not set, every call returns -1. In this build
+  encapsulation `coins` are ignored and ML-DSA `rnd` is honoured only when it is 32 zero bytes;
+  the module's DRBG supplies the randomness. `docs/FIPS-BACKEND.md` covers provisioning, behaviour
+  and wording. This does not make kcore a validated module. A new CI job builds and tests it on
+  Ubuntu 24.04 x86-64; its package is a CI artifact and is not released.
 
 ### Changed
 
 - The cryptography moved behind a private backend interface (`src/kcore_backend.h`);
   `src/backend_native.c` holds the mlkem-native and mldsa-native calls, and `src/kcore.c` keeps the
   argument checks, the temporary output buffers, wiping and the WOTS+ address. Outputs, the existing
-  symbols and their contracts are unchanged.
+  symbols and their contracts are unchanged in the default build.
 
 ## [0.3.0] — 2026-12-05
 

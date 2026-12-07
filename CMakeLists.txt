@@ -22,6 +22,17 @@ option(KCORE_BUILD_TESTS "Build the selftest, loadtest and export checks" OFF)
 option(KCORE_PORTABLE "mlkem-native and mldsa-native as portable C, no assembly" OFF)
 # Toolchains whose executables cannot dlopen (static musl) set this OFF.
 option(KCORE_BUILD_LOADTEST "Build the dlopen/LoadLibrary loader test" ON)
+# Which library performs the cryptography: native = the vendored mlkem-native and mldsa-native
+# (every target); openssl-fips = the OpenSSL FIPS Provider, as libkcore-fips (Linux, see
+# cmake/KcoreFips.cmake and docs/FIPS-BACKEND.md).
+set(KCORE_BACKEND native CACHE STRING "native or openssl-fips")
+set_property(CACHE KCORE_BACKEND PROPERTY STRINGS native openssl-fips)
+if(KCORE_BACKEND STREQUAL "openssl-fips")
+    include(cmake/KcoreFips.cmake)
+    return()
+elseif(NOT KCORE_BACKEND STREQUAL "native")
+    message(FATAL_ERROR "KCORE_BACKEND must be native or openssl-fips, not '${KCORE_BACKEND}'")
+endif()
 
 set(KCORE_MLKEM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/mlkem-native/mlkem)
 if(NOT EXISTS ${KCORE_MLKEM_DIR}/mlkem_native.c)

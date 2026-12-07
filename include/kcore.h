@@ -102,9 +102,9 @@ KCORE_API int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, s
  * 2 in the FIPS build's test-hooks variant (never shipped); -1 when the FIPS build could not load
  * its provider, in which case every other call returns -1. */
 KCORE_API int kcore_fips_mode(void);
-/* The approved-service indicator ("fips-indicator") of the calling thread's last kcore call that
- * performed cryptography: 1 approved, 0 not approved, -1 when the backend reports none (always -1
- * in the default build). */
+/* The approved-service indicator ("fips-indicator") of the calling thread's last kcore call, ANDed
+ * over every module operation that call made: 1 approved, 0 not approved, -1 when the call made no
+ * module operation (refused arguments, chain counts of 0) and always in the default build. */
 KCORE_API int kcore_last_indicator(void);
 /* Writes a NUL-terminated description of the library that performs the cryptography (name,
  * version, build) to out. cap must hold the description and its NUL; KCORE_MODULE_INFO_MAX always

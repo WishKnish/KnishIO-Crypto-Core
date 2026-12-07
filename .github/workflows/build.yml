@@ -3,9 +3,10 @@
 #   gate         Linux x64: clang-22 build, ctest, relocated-package consumer gate, clang-tidy
 #   native       ctest on Linux arm64, macOS arm64, macOS x86_64 and Windows x64 (MSVC, portable)
 #   dist-*       the eight distribution packages (scripts/build-dist.sh) plus their artifact checks
+#   fips         libkcore-fips on the OpenSSL FIPS Provider (docs/FIPS-BACKEND.md), Ubuntu 24.04 x86-64
 #   dist-test    each downloaded test bundle run on the hardware it targets
 #
-# Artifacts: pkg-<target> (released by publish.yml) and tests-<target> (never released).
+# Artifacts: pkg-<target> (released by publish.yml), tests-<target> and fips-* (never released).
 name: Build
 
 on:
@@ -300,6 +301,96 @@ jobs:
         with:
           name: pkg-wasm32
           path: dist/knishio-crypto-core-*-wasm32.tar.gz
+          if-no-files-found: error
+
+  # libkcore-fips (KCORE_BACKEND=openssl-fips). The OpenSSL FIPS Provider is built and installed
+  # on this runner from fips/openssl.pin with the #5586 security policy's section 11.1 commands and
+  # `openssl fipsinstall -pedantic`; it is never cached or copied from another machine, because the
+  # policy requires the installation on each platform that uses it. No submodules: this build
+  # compiles neither mlkem-native nor mldsa-native. A GitHub runner is not a tested environment of
+  # #5586, so this job is test evidence only (docs/FIPS-BACKEND.md section 5).
+  fips:
+    name: fips (libkcore-fips on the OpenSSL FIPS Provider, ubuntu-24.04 x86-64)
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config python3 binutils libssl-dev lsb-release wget gnupg
+
+      # Same LLVM 22 pin as the gate job (.clang-tidy was tuned against it).
+      - name: Install LLVM 22 (clang-tidy)
+        run: |
+          set -euo pipefail
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum -c -
+          sudo install -D -m 0644 "$RUNNER_TEMP/llvm.asc" /etc/apt/keyrings/apt.llvm.org.asc
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy-22
+
+      - name: Build and install the OpenSSL FIPS Provider and libcrypto (fips/openssl.pin)
+        run: bash scripts/build-openssl-fips.sh "$RUNNER_TEMP/openssl-fips"
+
+      - name: Runner environment
+        run: |
+          lscpu
+          cat /etc/os-release
+          cat "$RUNNER_TEMP/openssl-fips/PROVENANCE.txt"
+
+      # shipped = libkcore-fips; hooks = libkcore-fips-testhooks, which feeds caller coins and rnd to
+      # the module so every selftest case runs byte for byte (never packaged).
+      - name: Build, test and lint (shipped and test-hooks builds)
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/openssl-fips"
+          for v in shipped hooks; do
+            hooks=OFF
+            [ "$v" = hooks ] && hooks=ON
+            echo "::group::$v"
+            cmake -S . -B "build-fips-$v" -DKCORE_BACKEND=openssl-fips -DKCORE_OPENSSL_ROOT="$P/libcrypto" \
+              -DKCORE_FIPS_MODULE_DIR="$P/module/lib/ossl-modules" -DKCORE_FIPS_CONF="$P/module/ssl/kcore-fips.cnf" \
+              -DKCORE_FIPS_TEST_HOOKS="$hooks" -DKCORE_BUILD_TESTS=ON \
+              -DKCORE_ISOLATION_HOST_LIBCRYPTO="/usr/lib/$(gcc -print-multiarch)/libcrypto.a" \
+              -DCLANG_TIDY_EXE="$(command -v clang-tidy-22)"
+            cmake --build "build-fips-$v" -j"$(nproc)"
+            ctest --test-dir "build-fips-$v" --output-on-failure -V
+            "build-fips-$v/kcore_fips_check" bench
+            cmake --build "build-fips-$v" --target lint
+            echo "::endgroup::"
+          done
+
+      # The packaged library is a separate build with the default module paths compiled in
+      # (/opt/knishio-openssl-fips/..., docs/FIPS-BACKEND.md), not the test builds above whose
+      # defaults point into $RUNNER_TEMP; the consumer gate reaches this runner's module through
+      # KCORE_FIPS_CONF / KCORE_FIPS_MODULE_DIR.
+      - name: Package (not released) and consumer build gate
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/openssl-fips"
+          S="fips-stage/knishio-crypto-core-fips-$VERSION-linux-x64-ubuntu24.04"
+          cmake -S . -B build-fips-package -DKCORE_BACKEND=openssl-fips -DKCORE_OPENSSL_ROOT="$P/libcrypto"
+          cmake --build build-fips-package -j"$(nproc)"
+          cmake --install build-fips-package --prefix "$S"
+          KCORE_FIPS_CONF="$P/module/ssl/kcore-fips.cnf" KCORE_FIPS_MODULE_DIR="$P/module/lib/ossl-modules" \
+            bash packaging/check-fips-package.sh "$S" "$VERSION"
+          cp LICENSE README.md docs/FIPS-BACKEND.md fips/openssl.pin "$S/"
+          cp "$P/libcrypto/LICENSE-openssl.txt" "$S/"
+          cp "$P/PROVENANCE.txt" "$S/PROVENANCE-ci.txt"
+          python3 .github/scripts/shake256sums.py "$S"
+          tar czf "$S.tar.gz" -C fips-stage "$(basename "$S")"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fips-linux-x64-ubuntu24.04
+          path: fips-stage/*.tar.gz
           if-no-files-found: error
 
   dist-test:

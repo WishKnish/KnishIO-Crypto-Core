@@ -5,7 +5,8 @@
  * This file checks arguments, runs each operation into temporary buffers and copies the result out
  * only on success (so no output is touched on -1), wipes secret scratch, and builds the WOTS+
  * address. The cryptography is performed by the backend behind src/kcore_backend.h:
- * src/backend_native.c (mlkem-native v1.2.0, mldsa-native v2.1.0).
+ * src/backend_native.c (mlkem-native v1.2.0, mldsa-native v2.1.0) in the default build, or
+ * src/backend_ossl.c (the OpenSSL FIPS Provider) in libkcore-fips.
  */
 #include "kcore.h"
 #include "kcore_backend.h"
@@ -31,7 +32,11 @@ int kcore_module_info(char *out, size_t cap) {
     return 0;
 }
 
+/* Every function below starts with kb_op_begin(), so kcore_last_indicator() always describes the
+ * thread's last call: -1 when it was refused before reaching the module or performed no module
+ * operation (a chain count of 0). */
 int kcore_shake256(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen) {
+    kb_op_begin();
     if (out == NULL || (in == NULL && inlen != 0) || outlen < 1 || outlen > KCORE_MAX_OUT) {
         return -1;
     }
@@ -40,6 +45,7 @@ int kcore_shake256(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen)
 }
 
 int kcore_chains_hex(char *chunks, const int *counts, size_t n, int ways) {
+    kb_op_begin();
     if (chunks == NULL || counts == NULL || n < 1 || n > KCORE_MAX_CHAINS || (ways != 1 && ways != 4)) {
         return -1;
     }
@@ -76,6 +82,7 @@ static int wots_address(const char *key_hex, size_t chains, char *work, char *ad
 
 int kcore_wots_address(const char *key_hex2048, char *address_hex64) {
     char work[16 * KCORE_CHUNK];
+    kb_op_begin();
     int rc = wots_address(key_hex2048, 16, work, address_hex64);
     kcore_wipe(work, sizeof work);
     return rc;
@@ -83,6 +90,7 @@ int kcore_wots_address(const char *key_hex2048, char *address_hex64) {
 
 int kcore_wots_address_v2(const char *key_hex8192, char *address_hex64) {
     char work[64 * KCORE_CHUNK];
+    kb_op_begin();
     int rc = wots_address(key_hex8192, 64, work, address_hex64);
     kcore_wipe(work, sizeof work);
     return rc;
@@ -94,6 +102,7 @@ static int mlkem_keypair(int k, size_t pkn, size_t skn, const uint8_t *seed, uin
     uint8_t tpk[KCORE_MLKEM1024_PK];
     uint8_t tsk[KCORE_MLKEM1024_SK];
     int rc = -1;
+    kb_op_begin();
     if (seed == NULL || pk == NULL || sk == NULL) return -1;
     if (kb_mlkem_keypair(k, seed, tpk, tsk) == 0) {
         memcpy(pk, tpk, pkn);
@@ -108,6 +117,7 @@ static int mlkem_encaps(int k, size_t ctn, const uint8_t *pk, const uint8_t *coi
     uint8_t tct[KCORE_MLKEM1024_CT];
     uint8_t tss[KCORE_MLKEM_SS];
     int rc = -1;
+    kb_op_begin();
     if (pk == NULL || coins == NULL || ct == NULL || ss == NULL) return -1;
     if (kb_mlkem_encaps(k, pk, coins, tct, tss) == 0) {
         memcpy(ct, tct, ctn);
@@ -121,6 +131,7 @@ static int mlkem_encaps(int k, size_t ctn, const uint8_t *pk, const uint8_t *coi
 static int mlkem_decaps(int k, const uint8_t *ct, const uint8_t *sk, uint8_t *ss) {
     uint8_t tss[KCORE_MLKEM_SS];
     int rc = -1;
+    kb_op_begin();
     if (ct == NULL || sk == NULL || ss == NULL) return -1;
     if (kb_mlkem_decaps(k, ct, sk, tss) == 0) {
         memcpy(ss, tss, sizeof tss);
@@ -158,6 +169,7 @@ int kcore_mldsa87_keypair(const uint8_t seed[32], uint8_t pk[2592], uint8_t sk[4
     uint8_t tpk[KCORE_MLDSA87_PK];
     uint8_t tsk[KCORE_MLDSA87_SK];
     int rc = -1;
+    kb_op_begin();
     if (seed == NULL || pk == NULL || sk == NULL) return -1;
     if (kb_mldsa87_keypair(seed, tpk, tsk) == 0) {
         memcpy(pk, tpk, sizeof tpk);
@@ -173,6 +185,7 @@ int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, size_t msglen
     uint8_t tsig[KCORE_MLDSA87_SIG];
     static const uint8_t empty[1] = {0};
     int rc = -1;
+    kb_op_begin();
     if (sk == NULL || rnd == NULL || sig == NULL) return -1;
     if ((msg == NULL && msglen != 0) || (ctx == NULL && ctxlen != 0) || ctxlen > KCORE_MLDSA_CTX_MAX) return -1;
     if (kb_mldsa87_sign(sk, msg != NULL ? msg : empty, msglen, ctx != NULL ? ctx : empty, ctxlen, rnd, tsig) == 0) {
@@ -186,6 +199,7 @@ int kcore_mldsa87_sign(const uint8_t sk[4896], const uint8_t *msg, size_t msglen
 int kcore_mldsa87_verify(const uint8_t pk[2592], const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen,
                          const uint8_t sig[4627]) {
     static const uint8_t empty[1] = {0};
+    kb_op_begin();
     if (pk == NULL || sig == NULL) return -1;
     if ((msg == NULL && msglen != 0) || (ctx == NULL && ctxlen != 0) || ctxlen > KCORE_MLDSA_CTX_MAX) return -1;
     return kb_mldsa87_verify(pk, msg != NULL ? msg : empty, msglen, ctx != NULL ? ctx : empty, ctxlen, sig);

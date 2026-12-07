@@ -4,9 +4,10 @@
  * src/kcore.c (the API layer) checks every argument, writes results into its own temporary buffers
  * and copies them out only on success (so no output is touched on -1), wipes secrets, hex-encodes,
  * and builds the WOTS+ address from the two primitives below. The backend only computes:
- * src/backend_native.c on mlkem-native and mldsa-native (the default build).
+ * src/backend_native.c on mlkem-native and mldsa-native (the default build), or src/backend_ossl.c
+ * on the OpenSSL FIPS Provider (KCORE_BACKEND=openssl-fips, libkcore-fips).
  *
- * Every kb_* function except the three introspection functions at the end returns 0 on success and
+ * Every kb_* function except the introspection functions at the end returns 0 on success and
  * -1 on failure, and is only called with arguments the API layer has already checked: non-NULL
  * pointers (an empty message or context points at a zero byte), lengths inside the limits of
  * include/kcore.h, and output buffers of the full size of the parameter set.
@@ -47,10 +48,14 @@ int kb_mldsa87_verify(const uint8_t *pk, const uint8_t *msg, size_t msglen, cons
                       const uint8_t *sig);
 
 /* kcore_fips_mode and kcore_last_indicator (include/kcore.h), and the NUL-terminated module
- * description kcore_module_info copies out (shorter than KCORE_MODULE_INFO_MAX). */
+ * description kcore_module_info copies out (shorter than KCORE_MODULE_INFO_MAX). Every kcore call
+ * that can perform cryptography starts with kb_op_begin: kcore_last_indicator then reports the AND
+ * of the indicators of the backend operations made until the next kb_op_begin on the same thread
+ * (-1 if there were none). */
 int kb_fips_mode(void);
 int kb_last_indicator(void);
 const char *kb_module_info(void);
+void kb_op_begin(void);
 
 /* Zeroes secret scratch (keys, shared secrets, WOTS+ chain preimages) before a stack frame is
  * released, in a way the optimiser cannot drop as a dead store; same technique as mlkem-native's

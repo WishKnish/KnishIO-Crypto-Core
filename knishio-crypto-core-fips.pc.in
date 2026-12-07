@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@KCORE_PC_RELPREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: KnishIO Crypto Core (FIPS build)
+Description: The kcore C ABI with every operation performed by the OpenSSL FIPS Provider
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lkcore-fips
+Cflags: -I${includedir}

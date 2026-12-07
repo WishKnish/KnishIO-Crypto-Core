@@ -1,0 +1,375 @@
+/*
+ * kcore backend on the OpenSSL FIPS Provider (KCORE_BACKEND=openssl-fips, Linux). The seam is
+ * src/kcore_backend.h.
+ *
+ * Every operation runs in a private OSSL_LIB_CTX that loads only the "fips" provider, from the
+ * configuration KCORE_FIPS_CONF and the module directory KCORE_FIPS_MODULE_DIR (environment
+ * variables, else the paths compiled in from the CMake cache variables of the same names, both
+ * written by scripts/build-openssl-fips.sh), and every algorithm is fetched with "provider=fips" on
+ * top of the configuration's fips=yes. libcrypto itself is linked in statically with its symbols
+ * hidden, so a host process with its own OpenSSL (Python's ssl module, Node) neither sees nor
+ * replaces it.
+ *
+ * The provider is loaded once, on the first call. It must be the OpenSSL FIPS Provider of the
+ * version pinned in fips/openssl.pin (KCORE_FIPS_MODULE_VERSION, compiled in: the version CMVP
+ * certificate #5586 validates), report status 1 (self-tests passed) and the approved-mode settings
+ * security-checks, drbg-no-trunc-md and tls1-prf-ems-check = 1 (#5586 security policy section 2.4;
+ * `openssl fipsinstall -pedantic` writes them). Otherwise kcore_fips_mode() is -1 and every
+ * operation returns -1: this library contains no other implementation to fall back to.
+ *
+ * Randomness: ML-KEM encapsulation ignores the caller's coins (the module draws from its own DRBG),
+ * and ML-DSA signing honours rnd only when it is 32 zero bytes (the FIPS 204 deterministic
+ * variant); any other rnd gives a hedged signature from the module's DRBG. Built with
+ * KCORE_FIPS_TEST_HOOKS=1, coins and a non-zero rnd reach the module through the "ikme" and
+ * "test-entropy" parameters instead: outputs then equal kcore's byte for byte, the module reports
+ * those operations as not approved (fips-indicator 0), and kcore_fips_mode() is 2.
+ *
+ * kcore_last_indicator() is the AND of the fips-indicator of every module operation in the calling
+ * thread's last kcore call, or -1 if one could not be read.
+ */
+#define _GNU_SOURCE /* secure_getenv */
+#include "kcore.h"
+#include "kcore_backend.h"
+
+#include <openssl/core_names.h>
+#include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/params.h>
+#include <openssl/provider.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if !defined(KCORE_FIPS_DEFAULT_CONF) || !defined(KCORE_FIPS_DEFAULT_MODULE_DIR) || !defined(KCORE_FIPS_MODULE_VERSION)
+#error "the build defines KCORE_FIPS_DEFAULT_CONF, KCORE_FIPS_DEFAULT_MODULE_DIR and KCORE_FIPS_MODULE_VERSION"
+#endif
+#if !defined(KCORE_FIPS_TEST_HOOKS)
+#define KCORE_FIPS_TEST_HOOKS 0
+#endif
+
+#define KCORE_PROPQ "provider=fips"
+
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static OSSL_LIB_CTX *g_ctx;
+static OSSL_PROVIDER *g_fips;
+static EVP_MD *g_shake;
+static EVP_SIGNATURE *g_mldsa;
+static int g_mode = -1;
+static char g_info[KCORE_MODULE_INFO_MAX] = "kcore openssl-fips: provider not loaded";
+
+/* The calling thread's indicator; 2 = no module operation yet in the current kcore call. */
+static _Thread_local int t_ind = -1;
+
+static const char *env_or(const char *name, const char *fallback) {
+    const char *v = secure_getenv(name);
+    return v != NULL && v[0] != '\0' ? v : fallback;
+}
+
+/* Loads and checks the provider into g_ctx / g_fips / g_shake / g_mldsa and describes it in
+ * g_info. Returns NULL on success, else what failed, with *path the file or directory involved. */
+static const char *load_provider(const char *conf, const char *dir, const char **path) {
+    const char *name = NULL, *version = NULL, *build = NULL;
+    int status = 0, checks = 0, drbg = 0, ems = 0;
+
+    /* No atexit handler: libcrypto lives inside a library a host may dlclose (and -z nodelete
+     * keeps the code mapped). */
+    if (OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, NULL) != 1) return "libcrypto init";
+    g_ctx = OSSL_LIB_CTX_new();
+    if (g_ctx == NULL) return "OSSL_LIB_CTX_new";
+    *path = dir;
+    if (OSSL_PROVIDER_set_default_search_path(g_ctx, dir) != 1) return "module directory";
+    *path = conf;
+    if (OSSL_LIB_CTX_load_config(g_ctx, conf) != 1) return "configuration (or the provider's self-tests)";
+    *path = dir;
+    g_fips = OSSL_PROVIDER_load(g_ctx, "fips");
+    if (g_fips == NULL || OSSL_PROVIDER_available(g_ctx, "fips") != 1) return "fips provider";
+    *path = NULL;
+    OSSL_PARAM p[] = {OSSL_PARAM_utf8_ptr(OSSL_PROV_PARAM_NAME, &name, 0),
+                      OSSL_PARAM_utf8_ptr(OSSL_PROV_PARAM_VERSION, &version, 0),
+                      OSSL_PARAM_utf8_ptr(OSSL_PROV_PARAM_BUILDINFO, &build, 0),
+                      OSSL_PARAM_int(OSSL_PROV_PARAM_STATUS, &status),
+                      OSSL_PARAM_int(OSSL_PROV_PARAM_SECURITY_CHECKS, &checks),
+                      OSSL_PARAM_int(OSSL_PROV_PARAM_DRBG_TRUNC_DIGEST, &drbg),
+                      OSSL_PARAM_int(OSSL_PROV_PARAM_TLS1_PRF_EMS_CHECK, &ems),
+                      OSSL_PARAM_END};
+    if (OSSL_PROVIDER_get_params(g_fips, p) != 1 || name == NULL || version == NULL || build == NULL) {
+        return "provider parameters";
+    }
+    if (status != 1) return "provider status is not 1 (self-tests)";
+    *path = version;
+    if (strcmp(name, "OpenSSL FIPS Provider") != 0) return "not the OpenSSL FIPS Provider";
+    if (strcmp(version, KCORE_FIPS_MODULE_VERSION) != 0 || strcmp(build, KCORE_FIPS_MODULE_VERSION) != 0) {
+        return "provider version is not the pinned " KCORE_FIPS_MODULE_VERSION;
+    }
+    *path = NULL;
+    if (checks != 1 || drbg != 1 || ems != 1) {
+        *path = conf;
+        return "approved-mode settings are not 1 (run openssl fipsinstall -pedantic)";
+    }
+    g_shake = EVP_MD_fetch(g_ctx, "SHAKE256", KCORE_PROPQ);
+    g_mldsa = EVP_SIGNATURE_fetch(g_ctx, "ML-DSA-87", KCORE_PROPQ);
+    if (g_shake == NULL || g_mldsa == NULL) return "SHAKE256 or ML-DSA-87 fetch";
+    (void)snprintf(g_info, sizeof g_info, "%s %s (build %s) from %s, called through %s%s", name, version, build, dir,
+                   OpenSSL_version(OPENSSL_VERSION),
+                   KCORE_FIPS_TEST_HOOKS ? "; TEST HOOKS BUILD, not for production" : "");
+    return NULL;
+}
+
+static void init(void) {
+    const char *path = NULL;
+    const char *why = load_provider(env_or("KCORE_FIPS_CONF", KCORE_FIPS_DEFAULT_CONF),
+                                    env_or("KCORE_FIPS_MODULE_DIR", KCORE_FIPS_DEFAULT_MODULE_DIR), &path);
+    if (why == NULL) {
+        g_mode = KCORE_FIPS_TEST_HOOKS ? 2 : 1;
+        return;
+    }
+    (void)snprintf(g_info, sizeof g_info, "kcore openssl-fips: provider not loaded: %s%s%s", why,
+                   path != NULL ? ": " : "", path != NULL ? path : "");
+    EVP_SIGNATURE_free(g_mldsa);
+    g_mldsa = NULL;
+    EVP_MD_free(g_shake);
+    g_shake = NULL;
+    if (g_fips != NULL) (void)OSSL_PROVIDER_unload(g_fips);
+    g_fips = NULL;
+    OSSL_LIB_CTX_free(g_ctx);
+    g_ctx = NULL;
+    ERR_clear_error();
+}
+
+static int ready(void) { return pthread_once(&g_once, init) == 0 && g_mode > 0; }
+
+/* AND of the indicators of one kcore call; -1 (unreadable) is sticky. */
+static void note(int v) {
+    if (t_ind == 2 || v == -1) {
+        t_ind = v;
+    } else if (t_ind == 1) {
+        t_ind = v;
+    }
+}
+
+static int read_ind(OSSL_PARAM *p, int got, const int *v) {
+    if (got != 1 || OSSL_PARAM_modified(p) == 0 || (*v != 0 && *v != 1)) return -1;
+    return *v;
+}
+
+static int pkey_ind(EVP_PKEY_CTX *c) {
+    int v = -1;
+    OSSL_PARAM p[] = {OSSL_PARAM_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR, &v), OSSL_PARAM_END};
+    return read_ind(p, EVP_PKEY_CTX_get_params(c, p), &v);
+}
+
+static int md_ind(EVP_MD_CTX *c) {
+    int v = -1;
+    OSSL_PARAM p[] = {OSSL_PARAM_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR, &v), OSSL_PARAM_END};
+    return read_ind(p, EVP_MD_CTX_get_params(c, p), &v);
+}
+
+void kb_op_begin(void) { t_ind = 2; }
+
+int kb_fips_mode(void) {
+    (void)ready();
+    return g_mode;
+}
+
+int kb_last_indicator(void) { return t_ind == 2 ? -1 : t_ind; }
+
+const char *kb_module_info(void) {
+    (void)ready();
+    return g_info;
+}
+
+int kb_shake256(const uint8_t *in, size_t inlen, uint8_t *out, size_t outlen) {
+    int rc = -1;
+    if (!ready()) return -1;
+    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    if (c != NULL && EVP_DigestInit_ex2(c, g_shake, NULL) == 1 && EVP_DigestUpdate(c, in, inlen) == 1 &&
+        EVP_DigestFinalXOF(c, out, outlen) == 1) {
+        note(md_ind(c));
+        rc = 0;
+    }
+    EVP_MD_CTX_free(c);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+/* One digest per chain step; ways is a native-backend hint and is ignored. The chains advance in a
+ * copy, so a module error leaves the caller's chunks untouched. */
+int kb_chains_hex(char *chunks, const int *counts, size_t n, int ways) {
+    char work[64 * KCORE_CHUNK];
+    uint8_t out[64];
+    int rc = 0;
+    (void)ways;
+    if (!ready()) return -1;
+    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    if (c == NULL) return -1;
+    memcpy(work, chunks, n * KCORE_CHUNK);
+    for (size_t i = 0; i < n && rc == 0; i++) {
+        char *chunk = work + i * KCORE_CHUNK;
+        for (int s = 0; s < counts[i] && rc == 0; s++) {
+            if (EVP_DigestInit_ex2(c, g_shake, NULL) != 1 || EVP_DigestUpdate(c, chunk, KCORE_CHUNK) != 1 ||
+                EVP_DigestFinalXOF(c, out, sizeof out) != 1) {
+                rc = -1;
+            } else {
+                note(md_ind(c));
+                kcore_hex_encode(out, sizeof out, chunk);
+            }
+        }
+    }
+    if (rc == 0) {
+        memcpy(chunks, work, n * KCORE_CHUNK);
+    } else {
+        ERR_clear_error();
+    }
+    kcore_wipe(work, sizeof work);
+    kcore_wipe(out, sizeof out);
+    EVP_MD_CTX_free(c);
+    return rc;
+}
+
+/* A key from its encoding (FIPS 203 ek / dk, FIPS 204 pk / sk). The module checks the encoding on
+ * import and refuses keys that fail the FIPS 203 input checks or whose ML-DSA tr does not match. */
+static EVP_PKEY *import_key(const char *alg, int selection, const char *param, const uint8_t *v, size_t n) {
+    EVP_PKEY *k = NULL;
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(g_ctx, alg, KCORE_PROPQ);
+    OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(param, (void *)v, n), OSSL_PARAM_construct_end()};
+    if (c == NULL || EVP_PKEY_fromdata_init(c) != 1 || EVP_PKEY_fromdata(c, &k, selection, p) != 1) {
+        EVP_PKEY_free(k);
+        k = NULL;
+    }
+    EVP_PKEY_CTX_free(c);
+    return k;
+}
+
+/* Key generation from a seed (ML-KEM d || z, ML-DSA xi); pk and sk receive exactly pkn / skn bytes. */
+static int keygen(const char *alg, const uint8_t *seed, size_t seedlen, uint8_t *pk, size_t pkn, uint8_t *sk,
+                  size_t skn) {
+    EVP_PKEY *k = NULL;
+    size_t n1 = 0, n2 = 0;
+    int rc = -1;
+    if (!ready()) return -1;
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(g_ctx, alg, KCORE_PROPQ);
+    /* OSSL_PKEY_PARAM_ML_KEM_SEED and OSSL_PKEY_PARAM_ML_DSA_SEED are both "seed". */
+    OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, (void *)seed, seedlen),
+                      OSSL_PARAM_construct_end()};
+    if (c != NULL && EVP_PKEY_keygen_init(c) == 1 && EVP_PKEY_CTX_set_params(c, p) == 1 &&
+        EVP_PKEY_generate(c, &k) == 1 &&
+        EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pk, pkn, &n1) == 1 && n1 == pkn &&
+        EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PRIV_KEY, sk, skn, &n2) == 1 && n2 == skn) {
+        note(pkey_ind(c));
+        rc = 0;
+    }
+    EVP_PKEY_free(k);
+    EVP_PKEY_CTX_free(c);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+static const char *mlkem_name(int k) { return k == KB_MLKEM1024 ? "ML-KEM-1024" : "ML-KEM-768"; }
+static size_t mlkem_pk(int k) { return k == KB_MLKEM1024 ? KCORE_MLKEM1024_PK : KCORE_MLKEM768_PK; }
+static size_t mlkem_sk(int k) { return k == KB_MLKEM1024 ? KCORE_MLKEM1024_SK : KCORE_MLKEM768_SK; }
+static size_t mlkem_ct(int k) { return k == KB_MLKEM1024 ? KCORE_MLKEM1024_CT : KCORE_MLKEM768_CT; }
+
+int kb_mlkem_keypair(int k, const uint8_t seed[64], uint8_t *pk, uint8_t *sk) {
+    return keygen(mlkem_name(k), seed, KCORE_MLKEM_SEED, pk, mlkem_pk(k), sk, mlkem_sk(k));
+}
+
+int kb_mlkem_encaps(int k, const uint8_t *pk, const uint8_t coins[32], uint8_t *ct, uint8_t ss[32]) {
+    EVP_PKEY_CTX *c = NULL;
+    size_t ctn = mlkem_ct(k), n1 = ctn, n2 = KCORE_MLKEM_SS;
+    int rc = -1;
+    if (!ready()) return -1;
+#if KCORE_FIPS_TEST_HOOKS
+    OSSL_PARAM hooks[] = {OSSL_PARAM_construct_octet_string(OSSL_KEM_PARAM_IKME, (void *)coins, KCORE_MLKEM_COINS),
+                          OSSL_PARAM_construct_end()};
+    const OSSL_PARAM *params = hooks;
+#else
+    const OSSL_PARAM *params = NULL;
+    (void)coins;
+#endif
+    EVP_PKEY *key = import_key(mlkem_name(k), EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pk, mlkem_pk(k));
+    if (key != NULL && (c = EVP_PKEY_CTX_new_from_pkey(g_ctx, key, KCORE_PROPQ)) != NULL &&
+        EVP_PKEY_encapsulate_init(c, params) == 1 && EVP_PKEY_encapsulate(c, ct, &n1, ss, &n2) == 1 && n1 == ctn &&
+        n2 == KCORE_MLKEM_SS) {
+        note(pkey_ind(c));
+        rc = 0;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(key);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+int kb_mlkem_decaps(int k, const uint8_t *ct, const uint8_t *sk, uint8_t ss[32]) {
+    EVP_PKEY_CTX *c = NULL;
+    size_t n = KCORE_MLKEM_SS;
+    int rc = -1;
+    if (!ready()) return -1;
+    EVP_PKEY *key = import_key(mlkem_name(k), EVP_PKEY_KEYPAIR, OSSL_PKEY_PARAM_PRIV_KEY, sk, mlkem_sk(k));
+    if (key != NULL && (c = EVP_PKEY_CTX_new_from_pkey(g_ctx, key, KCORE_PROPQ)) != NULL &&
+        EVP_PKEY_decapsulate_init(c, NULL) == 1 && EVP_PKEY_decapsulate(c, ss, &n, ct, mlkem_ct(k)) == 1 &&
+        n == KCORE_MLKEM_SS) {
+        note(pkey_ind(c));
+        rc = 0;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(key);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+int kb_mldsa87_keypair(const uint8_t seed[32], uint8_t *pk, uint8_t *sk) {
+    return keygen("ML-DSA-87", seed, KCORE_MLDSA_SEED, pk, KCORE_MLDSA87_PK, sk, KCORE_MLDSA87_SK);
+}
+
+int kb_mldsa87_sign(const uint8_t *sk, const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen,
+                    const uint8_t rnd[32], uint8_t *sig) {
+    static const uint8_t zero[KCORE_MLDSA_RND] = {0};
+    EVP_PKEY_CTX *c = NULL;
+    OSSL_PARAM p[4];
+    size_t i = 0, n = KCORE_MLDSA87_SIG;
+    int deterministic = memcmp(rnd, zero, sizeof zero) == 0;
+    int rc = -1;
+    if (!ready()) return -1;
+    p[i++] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &deterministic);
+    if (ctxlen != 0) p[i++] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, ctxlen);
+#if KCORE_FIPS_TEST_HOOKS
+    if (!deterministic) {
+        p[i++] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_TEST_ENTROPY, (void *)rnd, KCORE_MLDSA_RND);
+    }
+#endif
+    p[i] = OSSL_PARAM_construct_end();
+    EVP_PKEY *key = import_key("ML-DSA-87", EVP_PKEY_KEYPAIR, OSSL_PKEY_PARAM_PRIV_KEY, sk, KCORE_MLDSA87_SK);
+    if (key != NULL && (c = EVP_PKEY_CTX_new_from_pkey(g_ctx, key, KCORE_PROPQ)) != NULL &&
+        EVP_PKEY_sign_message_init(c, g_mldsa, p) == 1 && EVP_PKEY_sign(c, sig, &n, msg, msglen) == 1 &&
+        n == KCORE_MLDSA87_SIG) {
+        note(pkey_ind(c));
+        rc = 0;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(key);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+int kb_mldsa87_verify(const uint8_t *pk, const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen,
+                      const uint8_t *sig) {
+    EVP_PKEY_CTX *c = NULL;
+    OSSL_PARAM p[2];
+    int rc = -1;
+    if (!ready()) return -1;
+    p[0] = ctxlen != 0 ? OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, ctxlen)
+                       : OSSL_PARAM_construct_end();
+    p[1] = OSSL_PARAM_construct_end();
+    EVP_PKEY *key = import_key("ML-DSA-87", EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pk, KCORE_MLDSA87_PK);
+    if (key != NULL && (c = EVP_PKEY_CTX_new_from_pkey(g_ctx, key, KCORE_PROPQ)) != NULL &&
+        EVP_PKEY_verify_message_init(c, g_mldsa, p) == 1) {
+        int ok = EVP_PKEY_verify(c, sig, KCORE_MLDSA87_SIG, msg, msglen);
+        note(pkey_ind(c));
+        rc = ok == 1 ? 0 : -1;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(key);
+    ERR_clear_error();
+    return rc;
+}

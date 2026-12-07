@@ -4,8 +4,10 @@
 # leave the style firehose OFF (readability/modernize/cert/misc/llvm — magic-numbers, casts,
 # naming) — mirrors the Rust clippy::all-not-pedantic (c111) + C++ clang-tidy (c114) philosophy.
 # Read-only gate (no --fix). Scope: src/kcore.c and src/backend_native.c plus tests/kcore_selftest.c and
-# tests/kcore_loadtest.c, driven by the CMake `lint` target; vendored external/mlkem-native is
-# excluded by the file list + the header filters below.
+# tests/kcore_loadtest.c, driven by the CMake `lint` target; the FIPS build's lint target
+# (cmake/KcoreFips.cmake) covers src/kcore.c, src/backend_ossl.c and tests/kcore_fips_check.c instead
+# of backend_native.c. Vendored external/mlkem-native and external/mldsa-native are excluded by the
+# file list + the header filters below.
 Checks: >
   -*,
   bugprone-*,

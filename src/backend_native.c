@@ -194,6 +194,8 @@ int kb_fips_mode(void) { return 0; }
 
 int kb_last_indicator(void) { return -1; }
 
+void kb_op_begin(void) {}
+
 const char *kb_module_info(void) {
     return "kcore native: mlkem-native 1.2.0 (0ba906cb), mldsa-native 2.1.0 (c9999d77)";
 }
