@@ -179,14 +179,15 @@ echo "ok\n";
 
 ## Rust
 
-`cargo add knishio-kcore`, and point `KNISHIO_KCORE_DIR` at an extracted kcore package for your
-target when building; the crate links the static library from it. On Windows the crate supports the
-`x86_64-pc-windows-gnu` target.
+`cargo add knishio-kcore`. The crate compiles the kcore source it vendors (a C compiler is
+needed), with BearSSL's constant-time AES-256-GCM in place of OpenSSL. To
+link an official release package instead, set `KNISHIO_KCORE_DIR` to the extracted package for
+your target.
 
 <!-- example: KnishIO-Client-Rust/kcore/examples/quickstart.rs -->
 ```rust
 //! Knish.IO Crypto Core quick start in Rust: seal and open a message with ML-KEM-1024, then sign
-//! and verify it with ML-DSA-87. Run: KNISHIO_KCORE_DIR=<pkg> cargo run --example quickstart
+//! and verify it with ML-DSA-87. Run: cargo run --example quickstart
 use knishio_kcore::{mldsa87, mlkem1024, Error};
 
 fn main() -> Result<(), Error> {

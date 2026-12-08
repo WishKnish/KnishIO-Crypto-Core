@@ -10,7 +10,7 @@ per-target packages and the source tarball.
 Conventions for tags, commits, and these entries: `docs/SDK-RELEASE-CONVENTIONS.md`
 in the KnishIOClientSDK monorepo.
 
-## [Unreleased]
+## [0.5.0] — Unreleased
 
 ### Added
 
@@ -184,7 +184,7 @@ in the KnishIOClientSDK monorepo.
 - CI on real runners (Linux x64/arm64, macOS arm64/x86_64, Windows x64) and a tag-triggered
   GitHub Release workflow.
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.4.0...HEAD
+[0.5.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.4.0
 [0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/d652862
 [0.2.1]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.0...0.2.1

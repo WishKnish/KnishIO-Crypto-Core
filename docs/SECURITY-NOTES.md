@@ -41,8 +41,10 @@ for test vectors and for interoperating with keys and signatures that already ex
   processors without AES-NI, that code uses table-based AES, which is not constant-time; prefer
   hardware with AES-NI for AES-256-GCM. Arm processors without the cryptography extensions use
   OpenSSL's constant-time vector-permute code.
-- In the WebAssembly build, AES-256-GCM comes from BearSSL's constant-time `aes_ct` and
-  `ghash_ctmul32` code.
+- In the WebAssembly build, and in the Rust crate `knishio-kcore` when it is built from its vendored
+  source (the default; `KNISHIO_KCORE_DIR` links a release package instead), AES-256-GCM comes from
+  BearSSL's constant-time `aes_ct` and `ghash_ctmul32` code, which does not use the CPU's AES
+  instructions.
 - ML-KEM and ML-DSA come from the mlkem-native and mldsa-native projects in every default build
   (native and WebAssembly); in `libkcore-fips` the OpenSSL FIPS Provider performs every operation.
 

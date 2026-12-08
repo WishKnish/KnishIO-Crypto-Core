@@ -245,7 +245,9 @@ cp "$first/LICENSE.txt" "$prefix/LICENSE-openssl.txt"
             echo "cc $n: $(command -v clang) ($(clang --version 2>&1 | sed -n 1p)), chosen by Configure"
         fi
     done
-    echo "configure: ${OPTIONS[*]} ${extra[*]} ${CFLAGS_EXTRA[*]}"
+    # ${extra[*]:-}: extra is empty on hosts, and macOS's /bin/bash 3.2 treats an empty array as
+    # unbound under set -u.
+    echo "configure: ${OPTIONS[*]} ${extra[*]:-} ${CFLAGS_EXTRA[*]}"
     for n in "${names[@]}"; do
         echo "libcrypto.a $n bytes: $(wc -c < "$work/$n/libcrypto.a" | tr -d ' ')"
     done
