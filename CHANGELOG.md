@@ -10,7 +10,7 @@ per-target packages and the source tarball.
 Conventions for tags, commits, and these entries: `docs/SDK-RELEASE-CONVENTIONS.md`
 in the KnishIOClientSDK monorepo.
 
-## [0.5.0] — Unreleased
+## [0.5.0] — 2026-12-08
 
 ### Added
 
@@ -65,6 +65,8 @@ in the KnishIOClientSDK monorepo.
   both against per-target allow-lists (`scripts/check-needed.sh`, `scripts/check-pe-imports.sh`).
 
 ## [0.4.0] — 2026-12-07
+
+Not released on its own: 0.4.0 was never tagged, and these changes ship in 0.5.0.
 
 ### Added
 
@@ -184,8 +186,8 @@ in the KnishIOClientSDK monorepo.
 - CI on real runners (Linux x64/arm64, macOS arm64/x86_64, Windows x64) and a tag-triggered
   GitHub Release workflow.
 
-[0.5.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.4.0...0.5.0
-[0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.4.0
+[0.5.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.5.0
+[0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/2b9b0bc
 [0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/d652862
 [0.2.1]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.0...0.2.1
 [0.2.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.1.0...0.2.0
