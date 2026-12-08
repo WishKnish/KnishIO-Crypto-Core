@@ -104,18 +104,26 @@ else
 fi
 PCP="$R/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
-# 3. headers: the installed kcore.h compiles alone with the package's pkg-config cflags.
+# 3. headers: the installed kcore.h compiles alone as C17 and kcore.hpp alone as C++17, each with
+#    the package's pkg-config cflags.
+CXX=${CXX:-c++}
 if PC_CFLAGS=$(PKG_CONFIG_PATH="$PCP" pkg-config --cflags knishio-crypto-core 2>"$W/pc-cflags.err"); then
     if [ ! -f "$R/include/kcore.h" ]; then
         fail headers "include/kcore.h is not in the package"
+    elif [ ! -f "$R/include/kcore.hpp" ]; then
+        fail headers "include/kcore.hpp is not in the package"
     else
         printf '#include <kcore.h>\n' >"$W/header.c"
+        printf '#include <kcore.hpp>\n' >"$W/header.cpp"
         # shellcheck disable=SC2086  # pkg-config output is a flag list
-        if "$CC" -std=c17 $PC_CFLAGS -fsyntax-only "$W/header.c" >"$W/header.log" 2>&1; then
-            pass "headers (1 header)"
-        else
+        if ! "$CC" -std=c17 $PC_CFLAGS -fsyntax-only "$W/header.c" >"$W/header.log" 2>&1; then
             fail headers "kcore.h does not compile alone"
             excerpt "$W/header.log"
+        elif ! "$CXX" -std=c++17 $PC_CFLAGS -fsyntax-only "$W/header.cpp" >"$W/header.log" 2>&1; then
+            fail headers "kcore.hpp does not compile alone as C++17"
+            excerpt "$W/header.log"
+        else
+            pass "headers (2 headers)"
         fi
     fi
 else

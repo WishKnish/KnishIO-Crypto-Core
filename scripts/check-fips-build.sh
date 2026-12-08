@@ -50,7 +50,7 @@ else
     fail symbols "nm failed: $(sed -n 1p "$w/nm")"
 fi
 
-if out=$(sh "$here/check-needed.sh" "$lib" '^(libc\.so\.6|ld-linux-(x86-64|aarch64)\.so\.[12]|libpthread\.so\.0|libdl\.so\.2)$'); then
+if out=$(sh "$here/check-needed.sh" "$lib" linux-fips); then
     pass "needed ($out)"
 else
     fail needed "$out"

@@ -5,8 +5,8 @@
  * openssl-fips) that the vector selftest cannot make. Linked against libkcore-fips.
  *
  *   closed   The provider did not load (the caller points KCORE_FIPS_CONF / KCORE_FIPS_MODULE_DIR at
- *            something broken): kcore_fips_mode() is -1, every operation returns -1 with its outputs
- *            untouched, and kcore_module_info() says why.
+ *            something broken): kcore_fips_mode() is -1, every operation (the 0.5.0 calls included)
+ *            returns -1 with its outputs untouched, and kcore_module_info() says why.
  *   fork     After the parent has used the module's DRBG, a child and its parent each encapsulate to
  *            the same key: the ciphertexts must differ (the DRBG reseeds across fork). Mode 1 only.
  *   threads  Eight threads sign concurrently, each checking its own kcore_last_indicator(): in the
@@ -63,6 +63,27 @@ static int closed(void) {
     if (kcore_mldsa87_keypair(seed, pk, sk) != -1 || !untouched(pk, sizeof pk)) return fail("mldsa keypair");
     if (kcore_mldsa87_sign(sk, NULL, 0, NULL, 0, rnd, sig) != -1 || !untouched(sig, sizeof sig)) return fail("mldsa sign");
     if (kcore_mldsa87_verify(pk, NULL, 0, NULL, 0, sig) != -1) return fail("mldsa verify");
+    /* 0.5.0: random, AES-256-GCM, generate, seal/open, hedged signing. */
+    static uint8_t key[32], box[KCORE_MLKEM1024_SEAL_OVERHEAD + 4], pt[8];
+    memset(box, 0xA5, sizeof box);
+    memset(pt, 0xA5, sizeof pt);
+    if (kcore_random(out, sizeof out) != -1 || !untouched(out, sizeof out)) return fail("random");
+    if (kcore_aes256gcm_seal(key, NULL, 0, pt, 4, box) != -1 || !untouched(box, 32)) return fail("aes seal");
+    if (kcore_aes256gcm_open(key, NULL, 0, box, 32, pt) != -1 || !untouched(pt, 4)) return fail("aes open");
+    if (kcore_mlkem1024_generate(pk, sk) != -1 || !untouched(pk, KCORE_MLKEM1024_PK)) return fail("mlkem1024 generate");
+    if (kcore_mlkem768_generate(pk, sk) != -1 || !untouched(pk, KCORE_MLKEM768_PK)) return fail("mlkem768 generate");
+    if (kcore_mldsa87_generate(pk, sk) != -1 || !untouched(pk, sizeof pk)) return fail("mldsa generate");
+    if (kcore_mlkem1024_seal(pk, NULL, 0, pt, 4, box) != -1 || !untouched(box, sizeof box)) return fail("mlkem1024 seal");
+    if (kcore_mlkem768_seal(pk, NULL, 0, pt, 4, box) != -1 || !untouched(box, KCORE_MLKEM768_SEAL_OVERHEAD + 4)) {
+        return fail("mlkem768 seal");
+    }
+    if (kcore_mlkem1024_open(sk, NULL, 0, box, sizeof box, pt) != -1 || !untouched(pt, 4)) return fail("mlkem1024 open");
+    if (kcore_mlkem768_open(sk, NULL, 0, box, KCORE_MLKEM768_SEAL_OVERHEAD + 4, pt) != -1 || !untouched(pt, 4)) {
+        return fail("mlkem768 open");
+    }
+    if (kcore_mldsa87_sign_hedged(sk, NULL, 0, NULL, 0, sig) != -1 || !untouched(sig, sizeof sig)) {
+        return fail("mldsa sign_hedged");
+    }
     printf("FIPSCHECK closed ok: %s\n", info);
     return 0;
 }

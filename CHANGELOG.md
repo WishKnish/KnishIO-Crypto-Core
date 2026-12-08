@@ -12,6 +12,58 @@ in the KnishIOClientSDK monorepo.
 
 ## [Unreleased]
 
+### Added
+
+- Eleven functions whose randomness comes from inside kcore (ELF version node `KCORE_1.4`;
+  `KCORE_ABI_VERSION` stays 1; 28 exports in total; contract in `docs/API-SPEC.md`):
+  `kcore_random`; `kcore_aes256gcm_seal` / `kcore_aes256gcm_open` (AES-256-GCM, 96-bit IV generated
+  inside kcore, output IV ‖ ciphertext ‖ tag); `kcore_mlkem1024_generate`,
+  `kcore_mlkem768_generate` and `kcore_mldsa87_generate`; `kcore_mlkem1024_seal` / `_open` and
+  `kcore_mlkem768_seal` / `_open` (KEM ciphertext ‖ IV ‖ ciphertext ‖ tag, the shared secret as the
+  AES-256 key, optional associated data; with empty associated data the bytes equal the KnishIO SDK
+  wallet envelope); `kcore_mldsa87_sign_hedged`. `open` releases no plaintext unless the tag
+  verified; on -1 the output is untouched.
+- Randomness in the default build comes from the operating system only: `getrandom` (Linux,
+  Android; `/dev/urandom` only when the kernel lacks the call), `getentropy` (macOS, WebAssembly),
+  `ProcessPrng` from System32's `bcryptprimitives.dll` (Windows). There is no weaker fallback.
+- AES-256-GCM in the default build: OpenSSL 3.5.9 libcrypto on native targets (a trimmed static
+  build from the tarball pinned in `fips/openssl.pin`, `scripts/build-openssl-default.sh`, linked in
+  with its symbols hidden, `-DKCORE_AES_BACKEND=openssl`, `-DKCORE_OPENSSL_ROOT=<prefix>`); BearSSL's
+  constant-time `aes_ct` and `ghash_ctmul32` in the WebAssembly build (a pinned source subset in
+  `external/bearssl`, `external/bearssl/PIN`). Native packages ship `LICENSE-openssl.txt`, the
+  WebAssembly package `LICENSE-bearssl`.
+- Tests: NIST CAVP AES-256-GCM vectors (96-bit IV, 128-bit tag, tag failures included) in
+  `acvp-kcore-vectors.json`; Project Wycheproof `aes_gcm_test.json`, `mlkem_768_test.json`,
+  `mlkem_1024_test.json` and `mldsa_87_verify_test.json` (converted by `tests/convert_wycheproof.py`
+  into `tests/fixtures/wycheproof-kcore.json`); the two frozen SDK envelopes as `open` known answers;
+  tamper and truncation cases; `kcore_random` across `fork()`; and a test-hooks build
+  (`kcore_selftest_hooks`, never packaged) that injects seeds, coins and IVs so `generate`, `seal`
+  and `sign_hedged` have known answers.
+- `include/kcore.hpp`, a header-only C++17 interface installed next to `kcore.h` (namespaces
+  `kcore::mlkem1024`, `kcore::mlkem768`, `kcore::mldsa87`, `kcore::aes256gcm`, `kcore::advanced`;
+  failures throw `kcore::error` with `errc::bad_argument` or `errc::rejected`). Tests in
+  `tests/kcore_hpp_test.cpp`; quick starts in `examples/quickstart.c` and `examples/quickstart.cpp`,
+  run by ctest. The C++ targets are built in host builds only; the packaging check compiles
+  `kcore.hpp` alone as C++17.
+- `tests/kcore_cli.c` and `tests/kcore_cli.cpp`, the C and C++ lanes of the cross-language matrix
+  (never packaged).
+- A cryptographic bill of materials with every release, `knishio-crypto-core-<version>.cbom.cdx.json`
+  (CycloneDX 1.6, `scripts/cbom.py`): ML-KEM-1024, ML-KEM-768, ML-DSA-87, SHAKE256, AES-256-GCM and
+  WOTS+ as `cryptographic-asset` components with their OIDs, functions and security levels, the
+  libraries that implement them, and which depends on which. It is validated offline against the
+  vendored CycloneDX 1.6 schemas (`tests/cbom/`, sha256-pinned) in the gate job and before upload.
+
+### Changed
+
+- The WebAssembly module imports one function, `wasi_snapshot_preview1.random_get`; hosts must
+  supply it (0.4.0 imported nothing).
+- The static `libkcore.a` is one prelinked object with libcrypto folded in and only the kcore ABI
+  global (`scripts/prelink-static.sh`). PE/COFF has no relocatable link, so in the Windows
+  `libkcore_static.a` every other global of kcore and libcrypto is renamed `__kcore_i_<name>`.
+- The Linux glibc packages' `libkcore.so` also needs `libpthread.so.0` (libcrypto's threads, glibc
+  2.17 floor); the Windows `kcore.dll` also imports `ADVAPI32` and `USER32` (libcrypto). CI checks
+  both against per-target allow-lists (`scripts/check-needed.sh`, `scripts/check-pe-imports.sh`).
+
 ## [0.4.0] — 2026-12-07
 
 ### Added

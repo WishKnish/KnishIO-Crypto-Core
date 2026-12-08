@@ -26,6 +26,13 @@
  * "test-entropy" parameters instead: outputs then equal kcore's byte for byte, the module reports
  * those operations as not approved (fips-indicator 0), and kcore_fips_mode() is 2.
  *
+ * Since 0.5.0 a NULL seed, coins, rnd or IV (the kcore_*_generate, *_seal and sign_hedged calls)
+ * lets the module generate it: EVP_PKEY_keygen without a seed, encapsulation without "ikme",
+ * hedged signing, and AES-256-GCM encryption initialised without an IV, which the module generates
+ * and reports as approved (measured indicators: docs/API-SPEC.md section 9). kb_random is RAND_bytes_ex on the
+ * module's library context. AES-256-GCM open decrypts into a scratch buffer that reaches pt only
+ * after EVP_DecryptFinal_ex verified the tag.
+ *
  * kcore_last_indicator() is the AND of the fips-indicator of every module operation in the calling
  * thread's last kcore call, or -1 if one could not be read.
  */
@@ -33,12 +40,14 @@
 #include "kcore.h"
 #include "kcore_backend.h"
 
+#include <limits.h>
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <openssl/provider.h>
+#include <openssl/rand.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +66,7 @@ static OSSL_LIB_CTX *g_ctx;
 static OSSL_PROVIDER *g_fips;
 static EVP_MD *g_shake;
 static EVP_SIGNATURE *g_mldsa;
+static EVP_CIPHER *g_gcm;
 static int g_mode = -1;
 static char g_info[KCORE_MODULE_INFO_MAX] = "kcore openssl-fips: provider not loaded";
 
@@ -111,7 +121,8 @@ static const char *load_provider(const char *conf, const char *dir, const char *
     }
     g_shake = EVP_MD_fetch(g_ctx, "SHAKE256", KCORE_PROPQ);
     g_mldsa = EVP_SIGNATURE_fetch(g_ctx, "ML-DSA-87", KCORE_PROPQ);
-    if (g_shake == NULL || g_mldsa == NULL) return "SHAKE256 or ML-DSA-87 fetch";
+    g_gcm = EVP_CIPHER_fetch(g_ctx, "AES-256-GCM", KCORE_PROPQ);
+    if (g_shake == NULL || g_mldsa == NULL || g_gcm == NULL) return "SHAKE256, ML-DSA-87 or AES-256-GCM fetch";
     (void)snprintf(g_info, sizeof g_info, "%s %s (build %s) from %s, called through %s%s", name, version, build, dir,
                    OpenSSL_version(OPENSSL_VERSION),
                    KCORE_FIPS_TEST_HOOKS ? "; TEST HOOKS BUILD, not for production" : "");
@@ -128,6 +139,8 @@ static void init(void) {
     }
     (void)snprintf(g_info, sizeof g_info, "kcore openssl-fips: provider not loaded: %s%s%s", why,
                    path != NULL ? ": " : "", path != NULL ? path : "");
+    EVP_CIPHER_free(g_gcm);
+    g_gcm = NULL;
     EVP_SIGNATURE_free(g_mldsa);
     g_mldsa = NULL;
     EVP_MD_free(g_shake);
@@ -243,7 +256,8 @@ static EVP_PKEY *import_key(const char *alg, int selection, const char *param, c
     return k;
 }
 
-/* Key generation from a seed (ML-KEM d || z, ML-DSA xi); pk and sk receive exactly pkn / skn bytes. */
+/* Key generation from a seed (ML-KEM d || z, ML-DSA xi), or with seed NULL inside the module; pk and
+ * sk receive exactly pkn / skn bytes. */
 static int keygen(const char *alg, const uint8_t *seed, size_t seedlen, uint8_t *pk, size_t pkn, uint8_t *sk,
                   size_t skn) {
     EVP_PKEY *k = NULL;
@@ -254,7 +268,7 @@ static int keygen(const char *alg, const uint8_t *seed, size_t seedlen, uint8_t 
     /* OSSL_PKEY_PARAM_ML_KEM_SEED and OSSL_PKEY_PARAM_ML_DSA_SEED are both "seed". */
     OSSL_PARAM p[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, (void *)seed, seedlen),
                       OSSL_PARAM_construct_end()};
-    if (c != NULL && EVP_PKEY_keygen_init(c) == 1 && EVP_PKEY_CTX_set_params(c, p) == 1 &&
+    if (c != NULL && EVP_PKEY_keygen_init(c) == 1 && (seed == NULL || EVP_PKEY_CTX_set_params(c, p) == 1) &&
         EVP_PKEY_generate(c, &k) == 1 &&
         EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pk, pkn, &n1) == 1 && n1 == pkn &&
         EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PRIV_KEY, sk, skn, &n2) == 1 && n2 == skn) {
@@ -284,7 +298,7 @@ int kb_mlkem_encaps(int k, const uint8_t *pk, const uint8_t coins[32], uint8_t *
 #if KCORE_FIPS_TEST_HOOKS
     OSSL_PARAM hooks[] = {OSSL_PARAM_construct_octet_string(OSSL_KEM_PARAM_IKME, (void *)coins, KCORE_MLKEM_COINS),
                           OSSL_PARAM_construct_end()};
-    const OSSL_PARAM *params = hooks;
+    const OSSL_PARAM *params = coins != NULL ? hooks : NULL;
 #else
     const OSSL_PARAM *params = NULL;
     (void)coins;
@@ -330,13 +344,14 @@ int kb_mldsa87_sign(const uint8_t *sk, const uint8_t *msg, size_t msglen, const 
     EVP_PKEY_CTX *c = NULL;
     OSSL_PARAM p[4];
     size_t i = 0, n = KCORE_MLDSA87_SIG;
-    int deterministic = memcmp(rnd, zero, sizeof zero) == 0;
+    /* rnd NULL (sign_hedged): hedged with the module's DRBG. */
+    int deterministic = rnd != NULL && memcmp(rnd, zero, sizeof zero) == 0;
     int rc = -1;
     if (!ready()) return -1;
     p[i++] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &deterministic);
     if (ctxlen != 0) p[i++] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, ctxlen);
 #if KCORE_FIPS_TEST_HOOKS
-    if (!deterministic) {
+    if (!deterministic && rnd != NULL) {
         p[i++] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_TEST_ENTROPY, (void *)rnd, KCORE_MLDSA_RND);
     }
 #endif
@@ -373,5 +388,80 @@ int kb_mldsa87_verify(const uint8_t *pk, const uint8_t *msg, size_t msglen, cons
     EVP_PKEY_CTX_free(c);
     EVP_PKEY_free(key);
     ERR_clear_error();
+    return rc;
+}
+
+int kb_random(uint8_t *out, size_t len) {
+    int v = -1;
+    if (!ready()) return -1;
+    if (RAND_bytes_ex(g_ctx, out, len, 0) != 1) {
+        ERR_clear_error();
+        return -1;
+    }
+    /* RAND_bytes_ex has no context of its own: the indicator is the public DRBG's (API-SPEC section 9). */
+    OSSL_PARAM p[] = {OSSL_PARAM_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR, &v), OSSL_PARAM_END};
+    EVP_RAND_CTX *drbg = RAND_get0_public(g_ctx);
+    note(drbg != NULL ? read_ind(p, EVP_RAND_CTX_get_params(drbg, p), &v) : -1);
+    return 0;
+}
+
+static int cipher_ind(EVP_CIPHER_CTX *c) {
+    int v = -1;
+    OSSL_PARAM p[] = {OSSL_PARAM_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR, &v), OSSL_PARAM_END};
+    return read_ind(p, EVP_CIPHER_CTX_get_params(c, p), &v);
+}
+
+/* iv NULL: the module generates the IV (approved); a test-hooks IV is passed in (not approved). out
+ * is zero-filled if the module fails part-way. */
+int kb_aes256gcm_seal(const uint8_t key[32], const uint8_t *aad, size_t aadlen, const uint8_t *pt, size_t ptlen,
+                      const uint8_t iv[12], uint8_t *out) {
+    int n = 0;
+    int rc = -1;
+    if (aadlen > INT_MAX || ptlen > INT_MAX || !ready()) return -1;
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+    if (c == NULL || EVP_EncryptInit_ex2(c, g_gcm, key, iv, NULL) != 1) goto done;
+    if (aadlen != 0 && EVP_EncryptUpdate(c, NULL, &n, aad, (int)aadlen) != 1) goto done;
+    if (ptlen != 0 && (EVP_EncryptUpdate(c, out + 12, &n, pt, (int)ptlen) != 1 || (size_t)n != ptlen)) goto fail;
+    if (EVP_EncryptFinal_ex(c, out + 12 + ptlen, &n) != 1 || n != 0) goto fail;
+    if (EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, out + 12 + ptlen) != 1) goto fail;
+    if (EVP_CIPHER_CTX_get_updated_iv(c, out, 12) != 1) goto fail;
+    note(cipher_ind(c));
+    rc = 0;
+    goto done;
+fail:
+    memset(out, 0, ptlen + 28);
+done:
+    EVP_CIPHER_CTX_free(c);
+    if (rc != 0) ERR_clear_error();
+    return rc;
+}
+
+int kb_aes256gcm_open(const uint8_t key[32], const uint8_t *aad, size_t aadlen, const uint8_t *in, size_t inlen,
+                      uint8_t *pt) {
+    size_t ctlen = inlen - 28;
+    uint8_t tag[16];
+    int n = 0;
+    int rc = -1;
+    if (aadlen > INT_MAX || ctlen > INT_MAX || !ready()) return -1;
+    uint8_t *buf = malloc(ctlen + 1);
+    if (buf == NULL) return -1;
+    memcpy(tag, in + 12 + ctlen, sizeof tag);
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+    if (c != NULL && EVP_DecryptInit_ex2(c, g_gcm, key, in, NULL) == 1 &&
+        (aadlen == 0 || EVP_DecryptUpdate(c, NULL, &n, aad, (int)aadlen) == 1) &&
+        (ctlen == 0 || (EVP_DecryptUpdate(c, buf, &n, in + 12, (int)ctlen) == 1 && (size_t)n == ctlen)) &&
+        EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, sizeof tag, tag) == 1) {
+        int ok = EVP_DecryptFinal_ex(c, buf + ctlen, &n);
+        /* A tag failure is still an approved service (measured, API-SPEC section 9); the indicator is recorded. */
+        note(cipher_ind(c));
+        if (ok == 1 && n == 0) {
+            memcpy(pt, buf, ctlen);
+            rc = 0;
+        }
+    }
+    EVP_CIPHER_CTX_free(c);
+    kcore_wipe(buf, ctlen + 1);
+    free(buf);
+    if (rc != 0) ERR_clear_error();
     return rc;
 }

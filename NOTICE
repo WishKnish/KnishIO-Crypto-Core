@@ -16,5 +16,13 @@ mlkem-native (git submodule external/mlkem-native)
 mldsa-native (git submodule external/mldsa-native)
   Licence: Apache-2.0 OR ISC OR MIT; see LICENSE-mldsa-native.
 
-The optional FIPS build (`libkcore-fips`) links OpenSSL 3.5.9 libcrypto statically.
-OpenSSL is licensed under Apache-2.0; its licence is in `LICENSE-openssl.txt` in that package.
+OpenSSL 3.5.9 libcrypto (https://www.openssl.org/), statically linked
+  The default build on native targets links a trimmed static libcrypto for AES-256-GCM
+  (scripts/build-openssl-default.sh, source pinned in fips/openssl.pin), and the optional FIPS
+  build (`libkcore-fips`) links libcrypto 3.5.9 statically to load the OpenSSL FIPS Provider.
+  Licence: Apache-2.0; see `LICENSE-openssl.txt` in those packages.
+
+BearSSL (vendored subset external/bearssl, https://www.bearssl.org/)
+  AES-256-GCM in the WebAssembly build (aes_ct, ghash_ctmul32); commit and file hashes in
+  external/bearssl/PIN.
+  Licence: MIT; see `LICENSE-bearssl` in that package.

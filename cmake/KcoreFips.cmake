@@ -126,11 +126,13 @@ if(KCORE_BUILD_TESTS)
     set(KCORE_VECTORS ${CMAKE_BINARY_DIR}/vectors/differential.json)
     set(KCORE_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cross-platform-test-vectors.json)
     set(KCORE_ACVP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/acvp-kcore-vectors.json)
+    set(KCORE_WYCHEPROOF_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wycheproof-kcore.json)
     add_custom_command(
         OUTPUT ${KCORE_VECTORS}
         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py
-                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
+                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE}
+                ${KCORE_WYCHEPROOF_FIXTURE}
         COMMENT "Generating kcore selftest vectors"
         VERBATIM)
     add_custom_target(kcore_vectors ALL DEPENDS ${KCORE_VECTORS})
@@ -145,10 +147,13 @@ if(KCORE_BUILD_TESTS)
     target_link_libraries(kcore_fips_check PRIVATE kcore-fips Threads::Threads)
 
     enable_testing()
+    # 4438 cases since 0.5.0 (CAVP AES-GCM, Wycheproof, SDK envelopes added); the skip count is
+    # unchanged because none of the new cases pins an output of caller randomness. Both lines were
+    # measured on 2026-12-07 (Ubuntu 24.04 arm64, OpenSSL FIPS Provider 3.5.9).
     if(KCORE_FIPS_TEST_HOOKS)
-        set(KCORE_FIPS_SELFTEST "SELFTEST ok 3056 mode 2 skipped 0\n")
+        set(KCORE_FIPS_SELFTEST "SELFTEST ok 4438 mode 2 skipped 0\n")
     else()
-        set(KCORE_FIPS_SELFTEST "SELFTEST ok 3056 mode 1 skipped 65\n")
+        set(KCORE_FIPS_SELFTEST "SELFTEST ok 4438 mode 1 skipped 65\n")
     endif()
     add_test(NAME selftest COMMAND kcore_selftest ${KCORE_VECTORS})
     set_tests_properties(selftest PROPERTIES PASS_REGULAR_EXPRESSION "${KCORE_FIPS_SELFTEST}")

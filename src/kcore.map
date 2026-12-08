@@ -17,3 +17,10 @@ KCORE_1.2 {
 KCORE_1.3 {
   global: kcore_fips_mode; kcore_last_indicator; kcore_module_info;
 } KCORE_1.2;
+
+KCORE_1.4 {
+  global: kcore_random; kcore_aes256gcm_seal; kcore_aes256gcm_open;
+          kcore_mlkem1024_generate; kcore_mlkem768_generate; kcore_mldsa87_generate;
+          kcore_mlkem1024_seal; kcore_mlkem1024_open; kcore_mlkem768_seal; kcore_mlkem768_open;
+          kcore_mldsa87_sign_hedged;
+} KCORE_1.3;

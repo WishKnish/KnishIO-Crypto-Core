@@ -2,9 +2,16 @@
 # Copyright (C) 2026 WishKnish Corp.
 # KnishIO Crypto Core package configuration.
 #
-# Targets: KnishIO::kcore (shared) and KnishIO::kcore-static. No dependencies.
+# Targets: KnishIO::kcore (shared) and KnishIO::kcore-static. The static library carries the
+# libcrypto code it needs (scripts/prelink-static.sh); on Linux and Android it needs the thread
+# library, which find_dependency(Threads) provides.
 
 @PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+if(NOT APPLE AND NOT WIN32)
+    find_dependency(Threads)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/KnishIOCryptoCoreTargets.cmake")
 

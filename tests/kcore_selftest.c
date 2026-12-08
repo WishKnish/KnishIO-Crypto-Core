@@ -14,14 +14,40 @@
  * that fail the FIPS 203 input checks (-1, outputs untouched). ML-DSA-87 cases ("dseed", "dsk",
  * "dpk") check seeded keygen, signing and verification, the ACVP keygen, signing (deterministic and
  * hedged rnd) and verification sample vectors, and context binding. Finally the invalid-argument
- * contract: -1 and untouched outputs. Prints "SELFTEST ok <n>" or "SELFTEST FAIL <case id>".
+ * contract: -1 and untouched outputs.
+ *
+ * Since 0.5.0: AES-256-GCM cases ("gkey": NIST CAVP and Wycheproof; open must return the plaintext,
+ * or -1 with the output untouched for a tag failure, and seal/open must round-trip), Wycheproof
+ * ML-KEM decapsulation ("dct"/"dss" on seeded cases) and ML-DSA-87 verification, the two frozen SDK
+ * wallet envelopes as kcore_mlkem*_open known answers ("eseed"), and check_v05(): kcore_random
+ * (refusals, two draws differ, parent and child differ across fork), generate/seal/open round trips,
+ * a flipped bit in each part of a sealed message and in the aad, every truncation, the wrong key and
+ * the argument contract, all -1 with outputs untouched. Built with KCORE_TEST_HOOKS=1 (the
+ * kcore_selftest_hooks binary, never packaged) it also injects the cases' seeds, rnd, coins and IVs
+ * into the 0.5.0 calls and pins their outputs: generate against ACVP keyGen, sign_hedged against ACVP
+ * sigGen, aes256gcm_seal against CAVP/Wycheproof, and the sealed-message layout against ACVP
+ * encapsulation. Prints "SELFTEST ok <n>" (hooks build: "SELFTEST ok <n> hooks <h>") or
+ * "SELFTEST FAIL <case id>".
  */
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L /* fork, pipe */
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include "kcore.h"
 #include "vecread.h"
 #if defined(__x86_64__) || defined(_M_X64)
 #include "kcore_cpu_x86.h"
 #endif
 
+#if defined(KCORE_TEST_HOOKS) && KCORE_TEST_HOOKS
+#define HOOKS 1
+void kcore_test_inject(const uint8_t *bytes, size_t n);
+static int g_hooked;
+#else
+#define HOOKS 0
+#endif
 static int fail(const char *id, size_t idlen) {
     printf("SELFTEST FAIL %.*s\n", (int)idlen, id);
     return 1;
@@ -48,17 +74,38 @@ static int nonzero(const uint8_t *p, size_t n) {
     return acc != 0;
 }
 
+typedef int (*seal_fn)(const uint8_t *pk, const uint8_t *aad, size_t aadlen, const uint8_t *pt, size_t ptlen,
+                       uint8_t *out);
+typedef int (*open_fn)(const uint8_t *sk, const uint8_t *aad, size_t aadlen, const uint8_t *in, size_t inlen,
+                       uint8_t *pt);
+
 /* One ML-KEM parameter set; pk_offset is where ek starts inside dk (384 * k). */
 struct mlkem_set {
     int (*keypair)(const uint8_t *seed, uint8_t *pk, uint8_t *sk);
     int (*encaps)(const uint8_t *pk, const uint8_t *coins, uint8_t *ct, uint8_t *ss);
     int (*decaps)(const uint8_t *ct, const uint8_t *sk, uint8_t *ss);
     size_t pk, sk, ct, pk_offset;
+    int (*generate)(uint8_t *pk, uint8_t *sk);
+    seal_fn seal;
+    open_fn open;
+    size_t overhead;
 };
 static const struct mlkem_set MLKEM1024 = {kcore_mlkem1024_keypair, kcore_mlkem1024_encaps, kcore_mlkem1024_decaps,
-                                           KCORE_MLKEM1024_PK, KCORE_MLKEM1024_SK, KCORE_MLKEM1024_CT, 1536};
+                                           KCORE_MLKEM1024_PK, KCORE_MLKEM1024_SK, KCORE_MLKEM1024_CT, 1536,
+                                           kcore_mlkem1024_generate, kcore_mlkem1024_seal, kcore_mlkem1024_open,
+                                           KCORE_MLKEM1024_SEAL_OVERHEAD};
 static const struct mlkem_set MLKEM768 = {kcore_mlkem768_keypair, kcore_mlkem768_encaps, kcore_mlkem768_decaps,
-                                          KCORE_MLKEM768_PK, KCORE_MLKEM768_SK, KCORE_MLKEM768_CT, 1152};
+                                          KCORE_MLKEM768_PK, KCORE_MLKEM768_SK, KCORE_MLKEM768_CT, 1152,
+                                          kcore_mlkem768_generate, kcore_mlkem768_seal, kcore_mlkem768_open,
+                                          KCORE_MLKEM768_SEAL_OVERHEAD};
+
+/* 1 when any of the n bytes at p differs from b (an output that must be untouched). */
+static int touched(const uint8_t *p, size_t n, uint8_t b) {
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != b) return 1;
+    }
+    return 0;
+}
 
 /* Returns 0 when key generation is deterministic, sk embeds pk, the optional expected pk and sk hex
  * match, encapsulation is deterministic (mode 1: two encapsulations differ) and decapsulation
@@ -142,7 +189,25 @@ static int check_acvp_ek(const struct mlkem_set *m, const char *line, const char
         if (hex_field(line, "coins", coins, sizeof coins) != 0) return 1;
         if (hex_field(line, "ct", want_ct, m->ct) != 0 || hex_field(line, "ss", want_ss, sizeof want_ss) != 0) return 1;
         if (m->encaps(pk, coins, ct, ss) != 0 || bad_ind(1)) return 1;
-        return memcmp(ct, want_ct, m->ct) != 0 || memcmp(ss, want_ss, sizeof ss) != 0;
+        if (memcmp(ct, want_ct, m->ct) != 0 || memcmp(ss, want_ss, sizeof ss) != 0) return 1;
+#if HOOKS
+        /* Sealed-message layout (docs/API-SPEC.md section 4) on the ACVP-pinned encapsulation: with
+         * the case's coins and a fixed IV injected, seal writes c, then exactly what AES-256-GCM
+         * under the ACVP shared secret writes for the same IV, aad and plaintext. */
+        static const uint8_t aad[4] = {'a', 'c', 'v', 'p'}, msg[13] = "kcore sealkat";
+        static const uint8_t iv[KCORE_GCM_IV] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        uint8_t inject[KCORE_MLKEM_COINS + KCORE_GCM_IV];
+        uint8_t sealed[KCORE_MLKEM1024_SEAL_OVERHEAD + sizeof msg], gcm[KCORE_GCM_IV + sizeof msg + KCORE_GCM_TAG];
+        memcpy(inject, coins, sizeof coins);
+        memcpy(inject + sizeof coins, iv, sizeof iv);
+        kcore_test_inject(inject, sizeof inject);
+        if (m->seal(pk, aad, sizeof aad, msg, sizeof msg, sealed) != 0 || bad_ind(1)) return 1;
+        kcore_test_inject(iv, sizeof iv);
+        if (kcore_aes256gcm_seal(want_ss, aad, sizeof aad, msg, sizeof msg, gcm) != 0) return 1;
+        if (memcmp(sealed, want_ct, m->ct) != 0 || memcmp(sealed + m->ct, gcm, sizeof gcm) != 0) return 1;
+        g_hooked++;
+#endif
+        return 0;
     }
     int valid = valid_field(line);
     if (valid < 0) return 1;
@@ -199,6 +264,14 @@ static int check_mldsa_seed(const char *line, const char *v, size_t len, const c
     if (expect != NULL) {
         const char *expect_sk = vr_field(line, "expect_sk", &sklen);
         if (elen != 2 * sizeof pk || expect_sk == NULL || sklen != 2 * sizeof sk) return 1;
+#if HOOKS
+        /* kcore_mldsa87_generate with the ACVP seed injected gives the ACVP key pair. */
+        kcore_test_inject(seed, sizeof seed);
+        if (kcore_mldsa87_generate(pk2, sk2) != 0 || memcmp(pk, pk2, sizeof pk) != 0 || memcmp(sk, sk2, sizeof sk) != 0) {
+            return 1;
+        }
+        g_hooked++;
+#endif
         vr_tohex(pk, sizeof pk, hex);
         if (memcmp(hex, expect, elen) != 0) return 1;
         vr_tohex(sk, sizeof sk, hex);
@@ -245,13 +318,23 @@ static int check_mldsa_sign(const char *line, const char *v, size_t len, const c
     }
     if (kcore_mldsa87_sign(sk, msg, msglen, ctx, ctxlen, rnd, sig) != 0 || bad_ind(hedged)) return 1;
     vr_tohex(sig, sizeof sig, hex);
-    return memcmp(hex, expect, elen) != 0;
+    if (memcmp(hex, expect, elen) != 0) return 1;
+#if HOOKS
+    /* kcore_mldsa87_sign_hedged with the case's rnd injected gives the ACVP signature. */
+    kcore_test_inject(rnd, sizeof rnd);
+    if (kcore_mldsa87_sign_hedged(sk, msg, msglen, ctx, ctxlen, sig) != 0) return 1;
+    vr_tohex(sig, sizeof sig, hex);
+    if (memcmp(hex, expect, elen) != 0) return 1;
+    g_hooked++;
+#endif
+    return 0;
 }
 
-/* ML-DSA-87 ACVP verification case (dpk, msg, ctx, sig, valid). A public key or signature of the
- * wrong size must be rejected; the library is only called with well-sized inputs. */
+/* ML-DSA-87 ACVP and Wycheproof verification case (dpk, msg, ctx, sig, valid). A public key or
+ * signature of the wrong size must be rejected; the library is only called with well-sized inputs.
+ * A 256-byte context reaches kcore, which must refuse it. */
 static int check_mldsa_verify(const char *line, const char *v, size_t len, uint8_t *msg, size_t msgcap) {
-    uint8_t pk[KCORE_MLDSA87_PK], ctx[KCORE_MLDSA_CTX_MAX], sig[KCORE_MLDSA87_SIG + 64];
+    uint8_t pk[KCORE_MLDSA87_PK], ctx[KCORE_MLDSA_CTX_MAX + 1], sig[KCORE_MLDSA87_SIG + 64];
     size_t msglen = 0, ctxlen = 0, siglen = 0;
     int valid = valid_field(line);
     if (valid < 0) return 1;
@@ -261,6 +344,234 @@ static int check_mldsa_verify(const char *line, const char *v, size_t len, uint8
     if (vr_unhex(v, len, pk) != 0) return 1;
     int rc = kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig);
     return (rc == 0) != (valid == 1) || (rc == 0 && bad_ind(0));
+}
+
+/* AES-256-GCM case (gkey, iv, aad, ct, tag, valid, and pt when valid). open of IV || ct || tag must
+ * give pt, or for a tag failure return -1 with pt untouched; a valid case must also round-trip
+ * through seal (fresh IV), and in the hooks build seal with the case's IV injected must give the
+ * case's bytes. */
+static int check_aes(const char *line, const char *v, size_t len) {
+    enum { CAP = 1024 };
+    uint8_t key[KCORE_AES256_KEY], aad[CAP], pt[CAP], want[CAP];
+    uint8_t in[KCORE_GCM_IV + CAP + KCORE_GCM_TAG], out[KCORE_GCM_IV + CAP + KCORE_GCM_TAG];
+    size_t aadlen = 0, ctlen = 0, wantlen = 0;
+    int valid = valid_field(line);
+    if (valid < 0 || len != 2 * sizeof key || vr_unhex(v, len, key) != 0) return 1;
+    if (hex_field(line, "iv", in, KCORE_GCM_IV) != 0 || hex_var(line, "aad", aad, sizeof aad, &aadlen) != 0) return 1;
+    if (hex_var(line, "ct", in + KCORE_GCM_IV, CAP, &ctlen) != 0) return 1;
+    if (hex_field(line, "tag", in + KCORE_GCM_IV + ctlen, KCORE_GCM_TAG) != 0) return 1;
+    size_t inlen = KCORE_GCM_IV + ctlen + KCORE_GCM_TAG;
+    memset(pt, 0xA5, sizeof pt);
+    int rc = kcore_aes256gcm_open(key, aad, aadlen, in, inlen, pt);
+    if (valid == 0) return rc != -1 || touched(pt, sizeof pt, 0xA5);
+    if (rc != 0 || bad_ind(0) || hex_var(line, "pt", want, sizeof want, &wantlen) != 0) return 1;
+    if (wantlen != ctlen || memcmp(pt, want, ctlen) != 0 || touched(pt + ctlen, sizeof pt - ctlen, 0xA5)) return 1;
+    if (kcore_aes256gcm_seal(key, aad, aadlen, want, wantlen, out) != 0 || bad_ind(0)) return 1;
+    memset(pt, 0xA5, sizeof pt);
+    if (kcore_aes256gcm_open(key, aad, aadlen, out, inlen, pt) != 0 || memcmp(pt, want, wantlen) != 0) return 1;
+#if HOOKS
+    kcore_test_inject(in, KCORE_GCM_IV);
+    if (kcore_aes256gcm_seal(key, aad, aadlen, want, wantlen, out) != 0 || bad_ind(1)) return 1;
+    if (memcmp(out, in, inlen) != 0) return 1;
+    g_hooked++;
+#endif
+    return 0;
+}
+
+/* Frozen SDK wallet envelope (eseed, sealed, pt): the key pair from the seed opens the sealed message
+ * to pt; with any aad, or with the last byte changed, it does not. */
+static int check_envelope(const struct mlkem_set *m, const char *line, const char *v, size_t len, uint8_t *in,
+                          size_t incap) {
+    uint8_t seed[KCORE_MLKEM_SEED], pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK], pt[512], want[512];
+    static const uint8_t aad[1] = {0};
+    size_t inlen = 0, wantlen = 0;
+    if (len != 2 * sizeof seed || vr_unhex(v, len, seed) != 0 || m->keypair(seed, pk, sk) != 0) return 1;
+    if (hex_var(line, "sealed", in, incap, &inlen) != 0 || hex_var(line, "pt", want, sizeof want, &wantlen) != 0) return 1;
+    if (inlen != m->overhead + wantlen) return 1;
+    if (m->open(sk, NULL, 0, in, inlen, pt) != 0 || bad_ind(0) || memcmp(pt, want, wantlen) != 0) return 1;
+    memset(pt, 0xA5, sizeof pt);
+    if (m->open(sk, aad, sizeof aad, in, inlen, pt) != -1 || touched(pt, sizeof pt, 0xA5)) return 1;
+    in[inlen - 1] = (uint8_t)((unsigned)in[inlen - 1] ^ 0x80u);
+    return m->open(sk, NULL, 0, in, inlen, pt) != -1 || touched(pt, sizeof pt, 0xA5);
+}
+
+/* kcore_random: refusals leave the output alone, two draws differ, the largest draw works, and
+ * after fork() parent and child draw different bytes (kcore keeps no generator state to copy). */
+static int check_random(void) {
+    uint8_t a[32], b[32];
+    memset(a, 0xA5, sizeof a);
+    if (kcore_random(NULL, 1) != -1 || kcore_random(a, 0) != -1 || kcore_random(a, KCORE_RANDOM_MAX + 1u) != -1) return 1;
+    if (touched(a, sizeof a, 0xA5)) return 1;
+    if (kcore_random(a, sizeof a) != 0 || bad_ind(0) || kcore_random(b, sizeof b) != 0) return 1;
+    if (memcmp(a, b, sizeof a) == 0) return 1;
+    uint8_t *big = malloc(KCORE_RANDOM_MAX);
+    if (big == NULL) return 1;
+    memset(big, 0, KCORE_RANDOM_MAX);
+    int rc = kcore_random(big, KCORE_RANDOM_MAX);
+    /* The last 32 bytes all zero after a successful draw: probability 2^-256. */
+    int stale = !nonzero(big + KCORE_RANDOM_MAX - 32, 32);
+    free(big);
+    if (rc != 0 || stale) return 1;
+#if !defined(_WIN32)
+    int fd[2];
+    if (pipe(fd) != 0) return 1;
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        uint8_t c[32];
+        int ok = kcore_random(c, sizeof c) == 0 && write(fd[1], c, sizeof c) == (ssize_t)sizeof c;
+        _exit(ok ? 0 : 1);
+    }
+    (void)close(fd[1]);
+    rc = kcore_random(a, sizeof a);
+    size_t got = 0;
+    while (got < sizeof b) {
+        ssize_t n = read(fd[0], b + got, sizeof b - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    (void)close(fd[0]);
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 1;
+    if (rc != 0 || got != sizeof b || memcmp(a, b, sizeof a) == 0) return 1;
+#endif
+    return 0;
+}
+
+/* AES-256-GCM contract: refusals, and a flipped bit anywhere or any truncation is -1 with pt
+ * untouched. */
+static int check_aes_contract(void) {
+    uint8_t key[KCORE_AES256_KEY], msg[40], aad[3] = {'a', 'a', 'd'}, out[KCORE_GCM_IV + 40 + KCORE_GCM_TAG];
+    uint8_t pt[64];
+    const size_t n = sizeof out;
+    if (kcore_random(key, sizeof key) != 0 || kcore_random(msg, sizeof msg) != 0) return 1;
+    memset(out, 0xA5, sizeof out);
+    if (kcore_aes256gcm_seal(NULL, aad, sizeof aad, msg, sizeof msg, out) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, NULL, 1, msg, sizeof msg, out) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, NULL, 1, out) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, aad, KCORE_AEAD_MAX + 1u, msg, sizeof msg, out) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, msg, KCORE_AEAD_MAX + 1u, out) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, msg, sizeof msg, NULL) != -1) return 1;
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, out, sizeof msg, out) != -1) return 1; /* out == pt */
+    if (touched(out, sizeof out, 0xA5)) return 1;
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, msg, sizeof msg, out) != 0) return 1;
+    /* Two seals of the same input differ (fresh IV). */
+    uint8_t out2[sizeof out];
+    if (kcore_aes256gcm_seal(key, aad, sizeof aad, msg, sizeof msg, out2) != 0 || memcmp(out, out2, n) == 0) return 1;
+    memset(pt, 0xA5, sizeof pt);
+    if (kcore_aes256gcm_open(NULL, aad, sizeof aad, out, n, pt) != -1) return 1;
+    if (kcore_aes256gcm_open(key, aad, sizeof aad, NULL, n, pt) != -1) return 1;
+    if (kcore_aes256gcm_open(key, aad, sizeof aad, out, n, NULL) != -1) return 1;
+    if (kcore_aes256gcm_open(key, aad, sizeof aad, out, n, out) != -1) return 1; /* pt == in */
+    for (size_t len = 0; len < n; len++) {
+        if (kcore_aes256gcm_open(key, aad, sizeof aad, out, len, pt) != -1) return 1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        out[i] = (uint8_t)((unsigned)out[i] ^ (1u << (i % 8)));
+        int rc = kcore_aes256gcm_open(key, aad, sizeof aad, out, n, pt);
+        out[i] = (uint8_t)((unsigned)out[i] ^ (1u << (i % 8)));
+        if (rc != -1) return 1;
+    }
+    aad[1] = (uint8_t)((unsigned)aad[1] ^ 1u);
+    if (kcore_aes256gcm_open(key, aad, sizeof aad, out, n, pt) != -1) return 1;
+    if (kcore_aes256gcm_open(key, NULL, 0, out, n, pt) != -1) return 1;
+    if (touched(pt, sizeof pt, 0xA5)) return 1;
+    aad[1] = (uint8_t)((unsigned)aad[1] ^ 1u);
+    if (kcore_aes256gcm_open(key, aad, sizeof aad, out, n, pt) != 0 || memcmp(pt, msg, sizeof msg) != 0) return 1;
+    /* Empty plaintext and aad: 28 bytes, opened with a NULL pt. */
+    if (kcore_aes256gcm_seal(key, NULL, 0, NULL, 0, out) != 0) return 1;
+    return kcore_aes256gcm_open(key, NULL, 0, out, KCORE_GCM_IV + KCORE_GCM_TAG, NULL) != 0;
+}
+
+/* Sealed messages for one parameter set: generate twice (different keys), seal twice (different
+ * bytes), open both; a flipped bit in each byte of the KEM ciphertext's first and last 8 bytes, the
+ * IV, the ciphertext and the tag, a changed or missing aad, the other key, and every truncation are
+ * -1 with pt untouched; then the argument contract. */
+static int check_sealed(const struct mlkem_set *m) {
+    enum { MSG = 100 };
+    uint8_t pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK], pk2[KCORE_MLKEM1024_PK], sk2[KCORE_MLKEM1024_SK];
+    uint8_t msg[MSG], pt[MSG + 16], aad[5] = {'k', 'c', 'o', 'r', 'e'};
+    uint8_t sealed[KCORE_MLKEM1024_SEAL_OVERHEAD + MSG], sealed2[KCORE_MLKEM1024_SEAL_OVERHEAD + MSG];
+    const size_t n = m->overhead + MSG;
+    if (m->generate(pk, sk) != 0 || bad_ind(0) || m->generate(pk2, sk2) != 0) return 1;
+    if (memcmp(pk, pk2, m->pk) == 0 || memcmp(sk + m->pk_offset, pk, m->pk) != 0) return 1;
+    if (kcore_random(msg, sizeof msg) != 0) return 1;
+    if (m->seal(pk, aad, sizeof aad, msg, MSG, sealed) != 0 || bad_ind(0)) return 1;
+    if (m->seal(pk, aad, sizeof aad, msg, MSG, sealed2) != 0 || memcmp(sealed, sealed2, n) == 0) return 1;
+    memset(pt, 0xA5, sizeof pt);
+    if (m->open(sk, aad, sizeof aad, sealed, n, pt) != 0 || bad_ind(0) || memcmp(pt, msg, MSG) != 0) return 1;
+    if (touched(pt + MSG, sizeof pt - MSG, 0xA5)) return 1;
+    if (m->open(sk, aad, sizeof aad, sealed2, n, pt) != 0 || memcmp(pt, msg, MSG) != 0) return 1;
+    memset(pt, 0xA5, sizeof pt);
+    for (size_t i = 0; i < n; i++) {
+        /* Every byte after the KEM ciphertext; its first and last 8 bytes (each decapsulation costs). */
+        if (i >= 8 && i + 8 < m->ct) continue;
+        sealed[i] = (uint8_t)((unsigned)sealed[i] ^ (1u << (i % 8)));
+        int rc = m->open(sk, aad, sizeof aad, sealed, n, pt);
+        sealed[i] = (uint8_t)((unsigned)sealed[i] ^ (1u << (i % 8)));
+        if (rc != -1) return 1;
+    }
+    for (size_t len = 0; len < n; len++) {
+        if (m->open(sk, aad, sizeof aad, sealed, len, pt) != -1) return 1;
+    }
+    aad[0] = 'K';
+    if (m->open(sk, aad, sizeof aad, sealed, n, pt) != -1) return 1;
+    aad[0] = 'k';
+    if (m->open(sk, NULL, 0, sealed, n, pt) != -1 || m->open(sk2, aad, sizeof aad, sealed, n, pt) != -1) return 1;
+    if (touched(pt, sizeof pt, 0xA5)) return 1;
+    /* Contract: NULL key, NULL data with a length, over-long lengths, out aliasing an input. */
+    memset(sealed2, 0xA5, sizeof sealed2);
+    if (m->seal(NULL, aad, sizeof aad, msg, MSG, sealed2) != -1) return 1;
+    if (m->seal(pk, NULL, 1, msg, MSG, sealed2) != -1 || m->seal(pk, aad, sizeof aad, NULL, 1, sealed2) != -1) return 1;
+    if (m->seal(pk, aad, KCORE_AEAD_MAX + 1u, msg, MSG, sealed2) != -1) return 1;
+    if (m->seal(pk, aad, sizeof aad, msg, KCORE_AEAD_MAX + 1u, sealed2) != -1) return 1;
+    if (m->seal(pk, aad, sizeof aad, sealed2, MSG, sealed2) != -1 || m->seal(pk, aad, sizeof aad, msg, MSG, NULL) != -1) {
+        return 1;
+    }
+    if (touched(sealed2, sizeof sealed2, 0xA5)) return 1;
+    if (m->open(NULL, aad, sizeof aad, sealed, n, pt) != -1 || m->open(sk, aad, sizeof aad, NULL, n, pt) != -1) return 1;
+    if (m->open(sk, aad, sizeof aad, sealed, n, NULL) != -1 || m->open(sk, aad, sizeof aad, sealed, n, sealed) != -1) {
+        return 1;
+    }
+    if (touched(pt, sizeof pt, 0xA5)) return 1;
+    if (m->generate(NULL, sk2) != -1 || m->generate(pk2, NULL) != -1) return 1;
+    /* Empty message, no aad: exactly the overhead, opened with a NULL pt. */
+    if (m->seal(pk, NULL, 0, NULL, 0, sealed) != 0) return 1;
+    return m->open(sk, NULL, 0, sealed, m->overhead, NULL) != 0;
+}
+
+/* ML-DSA-87 generate and hedged signing: fresh keys differ, hedged signatures differ and both verify,
+ * and the contract (ctx 256 bytes, NULL arguments) leaves the outputs alone. */
+static int check_mldsa_generate(void) {
+    uint8_t pk[KCORE_MLDSA87_PK], sk[KCORE_MLDSA87_SK], pk2[KCORE_MLDSA87_PK], sk2[KCORE_MLDSA87_SK];
+    uint8_t sig[KCORE_MLDSA87_SIG], sig2[KCORE_MLDSA87_SIG], ctx[KCORE_MLDSA_CTX_MAX + 1] = {0};
+    static const uint8_t msg[3] = {'m', 's', 'g'};
+    if (kcore_mldsa87_generate(pk, sk) != 0 || bad_ind(0) || kcore_mldsa87_generate(pk2, sk2) != 0) return 1;
+    if (memcmp(pk, pk2, sizeof pk) == 0) return 1;
+    if (kcore_mldsa87_sign_hedged(sk, msg, sizeof msg, ctx, 2, sig) != 0 || bad_ind(0)) return 1;
+    if (kcore_mldsa87_sign_hedged(sk, msg, sizeof msg, ctx, 2, sig2) != 0 || memcmp(sig, sig2, sizeof sig) == 0) return 1;
+    if (kcore_mldsa87_verify(pk, msg, sizeof msg, ctx, 2, sig) != 0) return 1;
+    if (kcore_mldsa87_verify(pk, msg, sizeof msg, ctx, 2, sig2) != 0) return 1;
+    if (kcore_mldsa87_verify(pk2, msg, sizeof msg, ctx, 2, sig) != -1) return 1;
+    memset(sig, 0xA5, sizeof sig);
+    if (kcore_mldsa87_sign_hedged(sk, msg, sizeof msg, ctx, sizeof ctx, sig) != -1) return 1;
+    if (kcore_mldsa87_sign_hedged(NULL, msg, sizeof msg, NULL, 0, sig) != -1) return 1;
+    if (kcore_mldsa87_sign_hedged(sk, NULL, 1, NULL, 0, sig) != -1) return 1;
+    if (kcore_mldsa87_sign_hedged(sk, msg, sizeof msg, NULL, 0, NULL) != -1) return 1;
+    if (touched(sig, sizeof sig, 0xA5)) return 1;
+    memset(pk2, 0xA5, sizeof pk2);
+    if (kcore_mldsa87_generate(pk2, NULL) != -1 || kcore_mldsa87_generate(NULL, sk2) != -1) return 1;
+    return touched(pk2, sizeof pk2, 0xA5);
+}
+
+/* Returns NULL when every 0.5.0 contract check passes, else the name of the one that failed. */
+static const char *check_v05(void) {
+    if (check_random() != 0) return "random";
+    if (check_aes_contract() != 0) return "aes256gcm";
+    if (check_sealed(&MLKEM1024) != 0) return "mlkem1024-sealed";
+    if (check_sealed(&MLKEM768) != 0) return "mlkem768-sealed";
+    if (check_mldsa_generate() != 0) return "mldsa87-generate";
+    return NULL;
 }
 
 static int check_contract(void) {
@@ -405,6 +716,31 @@ int main(int argc, char **argv) {
             if (hex_field(line, "coins", coins, sizeof coins) != 0) return fail(id, idlen);
             const char *expect_sk = vr_field(line, "expect_sk", &sklen);
             if (check_mlkem(m, seed, coins, expect, elen, expect_sk, sklen, hex) != 0) return fail(id, idlen);
+            /* Wycheproof: decapsulating the case's ciphertext under the seed's key gives K. */
+            size_t dctlen = 0;
+            if (vr_field(line, "dct", &dctlen) != NULL) {
+                uint8_t pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK], ct[KCORE_MLKEM1024_CT];
+                uint8_t ss[KCORE_MLKEM_SS], want_ss[KCORE_MLKEM_SS];
+                if (hex_field(line, "dct", ct, m->ct) != 0 || hex_field(line, "dss", want_ss, sizeof want_ss) != 0) {
+                    return fail(id, idlen);
+                }
+                if (m->keypair(seed, pk, sk) != 0 || m->decaps(ct, sk, ss) != 0 || memcmp(ss, want_ss, sizeof ss) != 0) {
+                    return fail(id, idlen);
+                }
+            }
+#if HOOKS
+            /* ACVP keyGen: *_generate with the case's seed injected gives the ACVP key pair. */
+            if (expect_sk != NULL) {
+                uint8_t pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK];
+                kcore_test_inject(seed, sizeof seed);
+                if (m->generate(pk, sk) != 0) return fail(id, idlen);
+                vr_tohex(pk, m->pk, hex);
+                if (elen != 2 * m->pk || memcmp(hex, expect, elen) != 0) return fail(id, idlen);
+                vr_tohex(sk, m->sk, hex);
+                if (sklen != 2 * m->sk || memcmp(hex, expect_sk, sklen) != 0) return fail(id, idlen);
+                g_hooked++;
+            }
+#endif
         } else if ((v = vr_field(line, "outlen", &len)) != NULL) {
             long outlen = strtol(v, NULL, 10);
             const char *data = vr_field(line, "in", &len);
@@ -419,6 +755,11 @@ int main(int argc, char **argv) {
             if (check_mldsa_sign(line, v, len, expect, elen, hex, in, IN_CAP) != 0) return fail(id, idlen);
         } else if ((v = vr_field(line, "dpk", &len)) != NULL) {
             if (check_mldsa_verify(line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "gkey", &len)) != NULL) {
+            if (check_aes(line, v, len) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "eseed", &len)) != NULL) {
+            const struct mlkem_set *m = pick_set(line);
+            if (m == NULL || check_envelope(m, line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
         } else {
             return fail(id, idlen);
         }
@@ -433,6 +774,15 @@ int main(int argc, char **argv) {
         printf("SELFTEST FAIL contract\n");
         return 1;
     }
+    const char *v05 = check_v05();
+    if (v05 != NULL) {
+        printf("SELFTEST FAIL %s\n", v05);
+        return 1;
+    }
+#if HOOKS
+    printf("SELFTEST ok %d hooks %d\n", cases, g_hooked);
+    return 0;
+#endif
     if (g_mode == 0) {
         printf("SELFTEST ok %d\n", cases);
     } else {

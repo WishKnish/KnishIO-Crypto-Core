@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(KnishIO-Crypto-Core
-    VERSION 0.4.0
+    VERSION 0.5.0
     DESCRIPTION "KnishIO shared crypto core: SHAKE256, WOTS+ chains, ML-KEM-1024/768, ML-DSA-87"
     LANGUAGES C)
 
@@ -81,9 +81,34 @@ else()
     set(KCORE_BACKEND_DEFS KCORE_PORTABLE)
 endif()
 
-set(KCORE_SOURCES src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c
-    ${KCORE_ASM_SOURCES})
+# --- AES-256-GCM -------------------------------------------------------------------------------
+# openssl = OpenSSL 3.5 libcrypto (native targets, cmake/KcoreOpenSSL.cmake); bearssl = the vendored
+# BearSSL subset (external/bearssl/PIN), forced for WebAssembly and selectable on a host for testing.
+set(KCORE_AES_BACKEND openssl CACHE STRING "openssl or bearssl")
+set_property(CACHE KCORE_AES_BACKEND PROPERTY STRINGS openssl bearssl)
+if(CMAKE_SYSTEM_NAME STREQUAL "WASI" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
+    set(KCORE_AES_BACKEND bearssl CACHE STRING "openssl or bearssl" FORCE)
+endif()
+set(KCORE_BEARSSL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/bearssl)
+if(KCORE_AES_BACKEND STREQUAL "openssl")
+    include(cmake/KcoreOpenSSL.cmake)
+    set(KCORE_AES_SOURCES src/aes_gcm_openssl.c)
+    set(KCORE_AES_INFO "OpenSSL ${KCORE_OPENSSL_VERSION} libcrypto (default provider)")
+elseif(KCORE_AES_BACKEND STREQUAL "bearssl")
+    message(STATUS "kcore AES-256-GCM: BearSSL (aes_ct, ghash_ctmul32)")
+    set(KCORE_AES_SOURCES src/aes_gcm_bearssl.c
+        external/bearssl/src/symcipher/aes_ct.c external/bearssl/src/symcipher/aes_ct_enc.c
+        external/bearssl/src/symcipher/aes_ct_ctr.c external/bearssl/src/hash/ghash_ctmul32.c)
+    set(KCORE_AES_INFO "BearSSL 7bea48e5 (aes_ct, ghash_ctmul32)")
+else()
+    message(FATAL_ERROR "KCORE_AES_BACKEND must be openssl or bearssl, not '${KCORE_AES_BACKEND}'")
+endif()
 
+set(KCORE_SOURCES src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c
+    src/kcore_random.c ${KCORE_AES_SOURCES} ${KCORE_ASM_SOURCES})
+
+# kcore_configure(<target> [<exports file>]): the optional file lists the symbols a prelinked static
+# archive keeps global (default scripts/exports.txt; the test-hooks archive adds kcore_test_inject).
 function(kcore_configure target)
     target_compile_definitions(${target} PRIVATE
         MLK_CONFIG_MULTILEVEL_BUILD=1
@@ -92,7 +117,13 @@ function(kcore_configure target)
         [[MLK_CONFIG_FILE="kcore_mlkem_config.h"]]
         MLD_CONFIG_NO_RANDOMIZED_API=1
         [[MLD_CONFIG_FILE="kcore_mldsa_config.h"]]
+        "KCORE_AES_INFO=\"${KCORE_AES_INFO}\""
         ${KCORE_BACKEND_DEFS})
+    if(KCORE_AES_BACKEND STREQUAL "openssl")
+        kcore_link_openssl(${target} ${ARGN})
+    else()
+        target_include_directories(${target} SYSTEM PRIVATE ${KCORE_BEARSSL_DIR}/inc ${KCORE_BEARSSL_DIR}/src)
+    endif()
     target_include_directories(${target}
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -167,7 +198,7 @@ install(TARGETS kcore kcore-static
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(FILES include/kcore.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES include/kcore.h include/kcore.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT KnishIOCryptoCoreTargets
     FILE KnishIOCryptoCoreTargets.cmake
     NAMESPACE KnishIO::
@@ -202,11 +233,13 @@ if(KCORE_BUILD_TESTS)
     set(KCORE_VECTORS ${CMAKE_BINARY_DIR}/vectors/differential.json)
     set(KCORE_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cross-platform-test-vectors.json)
     set(KCORE_ACVP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/acvp-kcore-vectors.json)
+    set(KCORE_WYCHEPROOF_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wycheproof-kcore.json)
     add_custom_command(
         OUTPUT ${KCORE_VECTORS}
         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py
-                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
+                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE}
+                ${KCORE_WYCHEPROOF_FIXTURE}
         COMMENT "Generating kcore selftest vectors"
         VERBATIM)
     add_custom_target(kcore_vectors ALL DEPENDS ${KCORE_VECTORS})
@@ -215,9 +248,24 @@ if(KCORE_BUILD_TESTS)
     target_link_libraries(kcore_selftest PRIVATE kcore-static)
     target_include_directories(kcore_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+    # Test-hooks build (docs/API-SPEC.md section 8.8): the same sources with KCORE_TEST_HOOKS=1, so
+    # the selftest can inject seeds, coins, rnd and IVs into the 0.5.0 calls and pin their outputs.
+    # Never installed or packaged (scripts/build-dist.sh copies only kcore_selftest*/kcore_loadtest).
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/scripts/exports.txt KCORE_EXPORTS_TEXT)
+    file(WRITE ${CMAKE_BINARY_DIR}/exports-testhooks.txt "${KCORE_EXPORTS_TEXT}kcore_test_inject\n")
+    add_library(kcore-testhooks STATIC ${KCORE_SOURCES})
+    kcore_configure(kcore-testhooks ${CMAKE_BINARY_DIR}/exports-testhooks.txt)
+    target_compile_definitions(kcore-testhooks PRIVATE KCORE_TEST_HOOKS=1 PUBLIC KCORE_STATIC)
+    add_executable(kcore_selftest_hooks tests/kcore_selftest.c)
+    target_compile_definitions(kcore_selftest_hooks PRIVATE KCORE_TEST_HOOKS=1)
+    target_link_libraries(kcore_selftest_hooks PRIVATE kcore-testhooks)
+    target_include_directories(kcore_selftest_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
     enable_testing()
     add_test(NAME selftest COMMAND kcore_selftest ${KCORE_VECTORS})
-    set_tests_properties(selftest PROPERTIES PASS_REGULAR_EXPRESSION "SELFTEST ok")
+    set_tests_properties(selftest PROPERTIES PASS_REGULAR_EXPRESSION "SELFTEST ok [0-9]+\n")
+    add_test(NAME selftest_hooks COMMAND kcore_selftest_hooks ${KCORE_VECTORS})
+    set_tests_properties(selftest_hooks PROPERTIES PASS_REGULAR_EXPRESSION "SELFTEST ok [0-9]+ hooks [1-9][0-9]*\n")
 
     if(KCORE_NATIVE AND KCORE_HAS_X86_64)
         # Proof build: the same code with the AVX2 capability forced off (portable fallback).
@@ -249,6 +297,36 @@ if(KCORE_BUILD_TESTS)
             COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-exports.sh $<TARGET_FILE:kcore> ${KCORE_EXPORT_KIND})
         set_tests_properties(exports PROPERTIES PASS_REGULAR_EXPRESSION "EXPORTS ok")
     endif()
+
+    # The C lane of the cross-binding matrix (docs/API-SPEC.md section 7) and the C quick start.
+    # Built, never packaged (scripts/build-dist.sh copies only kcore_selftest*/kcore_loadtest).
+    add_executable(kcore_cli tests/kcore_cli.c)
+    target_link_libraries(kcore_cli PRIVATE kcore-static)
+    add_executable(kcore_quickstart examples/quickstart.c)
+    target_link_libraries(kcore_quickstart PRIVATE kcore-static)
+    add_test(NAME quickstart_c COMMAND kcore_quickstart)
+    set_tests_properties(quickstart_c PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+
+    # kcore.hpp (header-only C++17): its tests, the C++ matrix lane and the C++ quick start. Only in
+    # host builds: the cross toolchains (cmake/toolchains/zig-*.cmake, the NDK) configure C alone,
+    # and a release package never carries these programs.
+    if(NOT CMAKE_CROSSCOMPILING)
+        enable_language(CXX)
+        foreach(t kcore_hpp_test:tests/kcore_hpp_test.cpp kcore_cli_cpp:tests/kcore_cli.cpp
+                  kcore_quickstart_cpp:examples/quickstart.cpp)
+            string(REPLACE ":" ";" pair ${t})
+            list(GET pair 0 name)
+            list(GET pair 1 src)
+            add_executable(${name} ${src})
+            target_compile_features(${name} PRIVATE cxx_std_17)
+            set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
+            target_link_libraries(${name} PRIVATE kcore-static)
+        endforeach()
+        add_test(NAME hpp_test COMMAND kcore_hpp_test)
+        set_tests_properties(hpp_test PROPERTIES PASS_REGULAR_EXPRESSION "HPPTEST ok [0-9]+\n")
+        add_test(NAME quickstart_cpp COMMAND kcore_quickstart_cpp)
+        set_tests_properties(quickstart_cpp PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+    endif()
 endif()
 
 # --- lint --------------------------------------------------------------------------------------
@@ -256,11 +334,19 @@ endif()
 # Read-only (no --fix). Run: cmake --build build --target lint
 find_program(CLANG_TIDY_EXE NAMES clang-tidy HINTS /opt/homebrew/opt/llvm/bin)
 if(CLANG_TIDY_EXE)
-    set(KCORE_LINT_SOURCES src/kcore.c src/backend_native.c)
+    set(KCORE_LINT_SOURCES src/kcore.c src/backend_native.c src/kcore_random.c)
+    if(KCORE_AES_BACKEND STREQUAL "openssl")
+        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_openssl.c)
+    else()
+        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_bearssl.c)
+    endif()
     if(KCORE_BUILD_TESTS)
-        list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c)
+        list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c tests/kcore_cli.c examples/quickstart.c)
         if(KCORE_BUILD_LOADTEST)
             list(APPEND KCORE_LINT_SOURCES tests/kcore_loadtest.c)
+        endif()
+        if(NOT CMAKE_CROSSCOMPILING)
+            list(APPEND KCORE_LINT_SOURCES tests/kcore_hpp_test.cpp tests/kcore_cli.cpp examples/quickstart.cpp)
         endif()
     endif()
     list(TRANSFORM KCORE_LINT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

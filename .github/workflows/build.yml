@@ -6,6 +6,11 @@
 #   fips         libkcore-fips on the OpenSSL FIPS Provider (docs/FIPS-BACKEND.md), Ubuntu 24.04 x86-64
 #   dist-test    each downloaded test bundle run on the hardware it targets
 #
+# The default build links a trimmed static OpenSSL libcrypto for AES-256-GCM (cmake/KcoreOpenSSL.cmake).
+# Every job that configures it restores <checkout>/.toolchains/openssl-default/<target> from the
+# cache, keyed on fips/openssl.pin and scripts/build-openssl-default.sh, and runs that script, which
+# rebuilds the library only when the restored CACHE-KEY does not match. wasm32 uses BearSSL.
+#
 # Artifacts: pkg-<target> (released by publish.yml), tests-<target> and fips-* (never released).
 name: Build
 
@@ -53,15 +58,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-22 clang-tidy-22
 
+      - name: Restore libcrypto (default build)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .toolchains/openssl-default/host
+          key: openssl-default-host-clang22-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fips/openssl.pin', 'scripts/build-openssl-default.sh') }}
+
+      - name: Build libcrypto (no-op when restored)
+        run: CC=clang-22 bash scripts/build-openssl-default.sh host "$PWD/.toolchains/openssl-default/host"
+
       - name: Configure
         run: |
-          CC=clang-22 cmake -S . -B build -DKCORE_BUILD_TESTS=ON \
+          CC=clang-22 CXX=clang++-22 cmake -S . -B build -DKCORE_BUILD_TESTS=ON \
+            -DKCORE_OPENSSL_ROOT="$PWD/.toolchains/openssl-default/host" \
             -DCLANG_TIDY_EXE="$(command -v clang-tidy-22)"
 
       - name: Build
         run: cmake --build build -j"$(nproc)"
 
-      - name: ctest (selftest, selftest_noavx2, loadtest, exports)
+      - name: ctest (selftest, selftest_noavx2, loadtest, exports, quick starts, hpp_test)
         run: ctest --test-dir build --output-on-failure -V
 
       - name: 'Consumer build gate (relocated package: header, -I/-L, pkg-config, find_package)'
@@ -74,6 +89,18 @@ jobs:
 
       - name: clang-tidy (lint gate)
         run: cmake --build build --target lint
+
+      # The cryptographic bill of materials (scripts/cbom.py, CycloneDX 1.6) that publish.yml
+      # attaches to each Release, validated offline against the vendored 1.6 schemas.
+      - name: CBOM (generate and validate)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/cbom.py "$VERSION" "$RUNNER_TEMP/cbom/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          python3 -m venv "$RUNNER_TEMP/cbom-venv"
+          "$RUNNER_TEMP/cbom-venv/bin/pip" install --require-hashes -r tests/cbom/requirements.txt
+          "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "$RUNNER_TEMP/cbom/knishio-crypto-core-$VERSION.cbom.cdx.json"
 
   native:
     name: native (${{ matrix.os }})
@@ -91,8 +118,28 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Restore libcrypto (default build)
+        if: runner.os != 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .toolchains/openssl-default/host
+          key: openssl-default-host-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('fips/openssl.pin', 'scripts/build-openssl-default.sh') }}
+
+      - name: Build libcrypto (no-op when restored)
+        if: runner.os != 'Windows'
+        run: bash scripts/build-openssl-default.sh host "$PWD/.toolchains/openssl-default/host"
+
+      # Windows (MSVC): build-openssl-default.sh has no MSVC recipe (the windows-x64 package's
+      # libcrypto is built by zig for the mingw toolchain), so this job compiles kcore with MSVC
+      # against the vendored BearSSL. The shipped windows-x64 package (zig, OpenSSL) runs its tests
+      # in dist-test on windows-2025.
       - name: Configure
-        run: cmake -S . -B build -DKCORE_BUILD_TESTS=ON
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S . -B build -DKCORE_BUILD_TESTS=ON -DKCORE_AES_BACKEND=bearssl
+          else
+            cmake -S . -B build -DKCORE_BUILD_TESTS=ON -DKCORE_OPENSSL_ROOT="$PWD/.toolchains/openssl-default/host"
+          fi
 
       - name: Build
         run: cmake --build build --config Release -j 4
@@ -131,9 +178,21 @@ jobs:
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
 
-      - name: Install mingw objdump (PE export check)
-        if: matrix.target == 'windows-x64'
-        run: sudo apt-get update && sudo apt-get install -y binutils-mingw-w64-x86-64
+      # llvm-objcopy/llvm-nm read every target's objects (scripts/prelink-static.sh, called by the
+      # build) and llvm-objdump disassembles for the arm64 baseline check; mingw objdump reads PE.
+      - name: Install LLVM tools (and mingw objdump for windows-x64)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm
+          if [ "$TARGET" = windows-x64 ]; then sudo apt-get install -y binutils-mingw-w64-x86-64; fi
+
+      - name: Restore libcrypto (default build)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .toolchains/openssl-default/${{ matrix.target }}
+          key: openssl-default-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fips/openssl.pin', 'scripts/build-openssl-default.sh') }}
 
       - name: Build package
         env:
@@ -141,7 +200,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: bash scripts/build-dist.sh "$TARGET" "$VERSION" dist
 
-      - name: Check exports, glibc floor, DT_NEEDED and the arm64 baseline
+      - name: Check exports, imports, glibc floor, DT_NEEDED and the arm64 baseline
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ inputs.version }}
@@ -151,9 +210,11 @@ jobs:
           T="dist/kcore-tests-$VERSION-$TARGET"
           case "$TARGET" in
             windows-x64)
-              OBJDUMP=x86_64-w64-mingw32-objdump sh scripts/check-exports.sh "$P/bin/kcore.dll" pe ;;
+              OBJDUMP=x86_64-w64-mingw32-objdump sh scripts/check-exports.sh "$P/bin/kcore.dll" pe
+              OBJDUMP=x86_64-w64-mingw32-objdump sh scripts/check-pe-imports.sh "$P/bin/kcore.dll" ;;
             *)
-              sh scripts/check-exports.sh "$P/lib/libkcore.so" elf ;;
+              sh scripts/check-exports.sh "$P/lib/libkcore.so" elf
+              sh scripts/check-needed.sh "$P/lib/libkcore.so" "$TARGET" ;;
           esac
           case "$TARGET" in
             *-gnu)
@@ -163,15 +224,12 @@ jobs:
               done
               sh scripts/check-glibc-floor.sh 2.17 "${files[@]}" ;;
           esac
-          case "$TARGET" in
-            linux-x64-gnu) sh scripts/check-needed.sh "$P/lib/libkcore.so" '^libc\.so\.6$' ;;
-            linux-arm64-gnu) sh scripts/check-needed.sh "$P/lib/libkcore.so" '^(libc\.so\.6|ld-linux-aarch64\.so\.1)$' ;;
-            *-musl) sh scripts/check-needed.sh "$P/lib/libkcore.so" '^libc\.so$' ;;
-          esac
           # The ubuntu-24.04-arm test runners have SHA3 in hardware, so only the archive can prove
-          # the Cortex-A72 baseline held.
+          # the Cortex-A72 baseline held; the libcrypto it was linked from scopes the exception.
           case "$TARGET" in
-            linux-arm64-*) sh scripts/check-arm64-baseline.sh "$P/lib/libkcore.a" ;;
+            linux-arm64-*)
+              NM=llvm-nm OBJDUMP=llvm-objdump sh scripts/check-arm64-baseline.sh "$P/lib/libkcore.a" \
+                ".toolchains/openssl-default/$TARGET/lib/libcrypto.a" ;;
           esac
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -194,6 +252,12 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+
+      - name: Restore libcrypto (default build)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .toolchains/openssl-default/darwin-universal
+          key: openssl-default-darwin-universal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fips/openssl.pin', 'scripts/build-openssl-default.sh') }}
 
       - name: Build package
         env:
@@ -237,6 +301,12 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Restore libcrypto (default build)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .toolchains/openssl-default/android-arm64-v8a
+          key: openssl-default-android-arm64-v8a-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fips/openssl.pin', 'scripts/build-openssl-default.sh') }}
+
       # ANDROID_NDK_ROOT is emptied so build-dist.sh downloads the sha256-pinned r27d instead of
       # using whichever NDK the runner image ships.
       - name: Build package (NDK r27d, sha256-pinned)
@@ -254,8 +324,9 @@ jobs:
           P="dist/knishio-crypto-core-$VERSION-android-arm64-v8a"
           SO="$P/lib/libkcore.so"
           READELF="$BIN/llvm-readelf" sh scripts/check-exports.sh "$SO" elf
-          READELF="$BIN/llvm-readelf" sh scripts/check-needed.sh "$SO" '^(libc\.so|libdl\.so|libm\.so)$'
-          NM="$BIN/llvm-nm" sh scripts/check-arm64-baseline.sh "$P/lib/libkcore.a"
+          READELF="$BIN/llvm-readelf" sh scripts/check-needed.sh "$SO" android-arm64-v8a
+          NM="$BIN/llvm-nm" OBJDUMP="$BIN/llvm-objdump" sh scripts/check-arm64-baseline.sh "$P/lib/libkcore.a" \
+            .toolchains/openssl-default/android-arm64-v8a/lib/libcrypto.a
           n=0
           for a in $("$BIN/llvm-readelf" -lW "$SO" | awk '$1 == "LOAD" { print $NF }'); do
             n=$((n + 1))
@@ -279,6 +350,8 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # AES-256-GCM in kcore.wasm is the vendored BearSSL (build-dist.sh compiles the
+      # KCORE_AES_BACKEND=bearssl sources); no OpenSSL, so no libcrypto step.
       - name: Build package (wasi-sdk-34, sha256-pinned)
         env:
           VERSION: ${{ inputs.version }}
@@ -291,7 +364,8 @@ jobs:
         run: |
           set -euo pipefail
           W="dist/knishio-crypto-core-$VERSION-wasm32/kcore.wasm"
-          python3 tests/gen_vectors.py tests/fixtures/cross-platform-test-vectors.json tests/fixtures/acvp-kcore-vectors.json "$RUNNER_TEMP/vectors"
+          python3 tests/gen_vectors.py tests/fixtures/cross-platform-test-vectors.json tests/fixtures/acvp-kcore-vectors.json \
+            tests/fixtures/wycheproof-kcore.json "$RUNNER_TEMP/vectors"
           out=$(node tests/wasm_check.mjs "$W" "$RUNNER_TEMP/vectors/differential.json")
           echo "$out"
           [ "$out" = "WASMCHECK ok" ]

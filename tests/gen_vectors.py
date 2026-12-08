@@ -130,19 +130,58 @@ def acvp_cases(acvp):
                 "sig": t["signature"], "valid": 1 if t["testPassed"] else 0} for t in mldsa["sigVer"]]
     return [("shake", shake), ("keygen", keygen), ("encaps", encaps), ("decaps", decaps),
             ("ekcheck", ekcheck), ("dkcheck", dkcheck), ("dkeygen", dkeygen), ("dsign", dsign),
-            ("dverify", dverify)]
+            ("dverify", dverify), ("aesgcm", aes_cases(acvp["aesgcm"]))]
+
+
+def aes_cases(aes):
+    """NIST CAVP AES-256-GCM cases (96-bit IV, 128-bit tag): "valid" 0 for a tag failure."""
+    cases = []
+    for direction in ("encrypt", "decrypt"):
+        for i, t in enumerate(aes[direction]):
+            case = {"id": "ag%s%d" % (direction[0], i), "gkey": t["key"], "iv": t["iv"], "aad": t["aad"],
+                    "ct": t["ct"], "tag": t["tag"], "valid": 1 if t["testPassed"] else 0}
+            if t["testPassed"]:
+                case["pt"] = t["pt"]
+            cases.append(case)
+    return cases
+
+
+# Coins for the round trip check_mlkem runs on each Wycheproof key (the files carry none).
+WY_COINS = shake_hex(b"kcore.wycheproof.coins", 32)
+
+
+def wycheproof_cases(wy):
+    """tests/fixtures/wycheproof-kcore.json (tests/convert_wycheproof.py) as selftest lines."""
+    aes = []
+    for t in wy["aesgcm"]:
+        case = {"id": "wag%d" % t["tcId"], "gkey": t["key"], "iv": t["iv"], "aad": t["aad"], "ct": t["ct"],
+                "tag": t["tag"], "valid": 0 if t["result"] == "invalid" else 1}
+        if t["result"] != "invalid":
+            case["pt"] = t["msg"]
+        aes.append(case)
+    mlkem = []
+    for t in wy["mlkem"]:
+        case: dict = {"id": "wk%d_%d" % (t["set"], t["tcId"])}
+        if t["set"] == 768:
+            case["set"] = 768
+        case.update({"seed": t["seed"], "coins": WY_COINS, "expect": t["ek"], "dct": t["c"], "dss": t["K"]})
+        mlkem.append(case)
+    dsa = [{"id": "wdv87_%d" % t["tcId"], "dpk": t["pk"], "msg": t["msg"], "ctx": t["ctx"], "sig": t["sig"],
+            "valid": 1 if t["result"] == "valid" else 0} for t in wy["mldsa87_verify"]]
+    return [("aesgcm", aes), ("mlkem", mlkem), ("dverify", dsa)]
 
 
 def main():
-    if len(sys.argv) != 4:
-        print("usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> <out-dir>",
-              file=sys.stderr)
+    if len(sys.argv) != 5:
+        print("usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> "
+              "<wycheproof-kcore.json> <out-dir>", file=sys.stderr)
         return 2
     vectors = json.load(open(sys.argv[1], encoding="utf-8"))["vectors"]
     acvp = acvp_cases(json.load(open(sys.argv[2], encoding="utf-8")))
     if acvp is None:
         return 2
-    out_dir = sys.argv[3]
+    wycheproof = wycheproof_cases(json.load(open(sys.argv[3], encoding="utf-8")))
+    out_dir = sys.argv[4]
     os.makedirs(out_dir, exist_ok=True)
 
     for t in vectors["hash_normalization"]["tests"]:
@@ -227,6 +266,26 @@ def main():
                      "coins": shake_hex(("kcore.canonical.%s.coins" % block_name).encode("ascii"), 32),
                      "expect": pk.hex()})
         canon_mlkem.append(case)
+    # The frozen SDK wallet envelopes (vectors.mlkem768.decrypt, vectors.mlkem1024.decrypt) as
+    # known answers for kcore_mlkem*_open (docs/API-SPEC.md section 4): the key pair comes from the
+    # same seed derivation as the keygen KAT, the sealed message is cipherText || encryptedMessage
+    # (base64-decoded), and the plaintext is the JSON encoding of the message the SDK sealed.
+    canon_envelope = []
+    for vid, (block_name, ct_len, extra) in enumerate((("mlkem1024", 1568, {}), ("mlkem768", 1088, {"set": 768}))):
+        dec = vectors[block_name]["decrypt"]
+        kem_ct = base64.b64decode(dec["cipherText"], validate=True)
+        body = base64.b64decode(dec["encryptedMessage"], validate=True)
+        if len(kem_ct) != ct_len or len(body) < 28:
+            print("FAIL %s.decrypt: cipherText %d bytes, encryptedMessage %d bytes" % (block_name, len(kem_ct), len(body)),
+                  file=sys.stderr)
+            return 2
+        dec_key = generate_key(dec["secret"], dec["token"], dec["position"])
+        plaintext = json.dumps(dec["expectedPlaintext"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        case = {"id": "venv%d" % vid, "name": block_name + "." + dec["name"]}
+        case.update(extra)
+        case.update({"eseed": shake_hex(dec_key.encode("utf-8"), 64), "sealed": (kem_ct + body).hex(),
+                     "pt": plaintext.hex()})
+        canon_envelope.append(case)
 
     def block(name, cases, indent=""):
         body = ",\n".join(indent + json.dumps(c, separators=(",", ":")) for c in cases)
@@ -243,18 +302,20 @@ def main():
             block("address", canon_address),
             block("chains", canon_chains),
             block("mlkem", canon_mlkem),
+            block("envelope", canon_envelope),
         ]) + "\n}",
         '"acvp":{\n' + ",\n".join(block(name, cases) for name, cases in acvp) + "\n}",
+        '"wycheproof":{\n' + ",\n".join(block(name, cases) for name, cases in wycheproof) + "\n}",
     ]) + "\n}\n"
     json.loads(doc)  # the line format must stay valid JSON
     with open(os.path.join(out_dir, "differential.json"), "w", encoding="utf-8") as f:
         f.write(doc)
 
-    print("vectors: shake=%d chains=%d address=%d mlkem=%d mldsa=%d canonical=%d/%d/%d/%d "
-          "acvp=%d/%d/%d/%d/%d/%d/%d/%d/%d" % (
+    print("vectors: shake=%d chains=%d address=%d mlkem=%d mldsa=%d canonical=%d/%d/%d/%d/%d "
+          "acvp=%s wycheproof=%s" % (
               len(shake_cases), len(chain_cases), len(address_cases), len(mlkem_cases), len(mldsa_cases),
-              len(canon_shake), len(canon_address), len(canon_chains), len(canon_mlkem),
-              *(len(cases) for _, cases in acvp)))
+              len(canon_shake), len(canon_address), len(canon_chains), len(canon_mlkem), len(canon_envelope),
+              "/".join(str(len(cases)) for _, cases in acvp), "/".join(str(len(cases)) for _, cases in wycheproof)))
     return 0
 
 

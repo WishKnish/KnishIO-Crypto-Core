@@ -2,28 +2,36 @@
 // Copyright (C) 2026 WishKnish Corp.
 // wasm_check.mjs <kcore.wasm> [<differential.json>]
 //
-// Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the export set (the
-// seventeen kcore_* functions plus malloc/free), kcore_abi_version() == 1, kcore_fips_mode() == 0
+// Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the module imports
+// exactly one function, wasi_snapshot_preview1.random_get, which this script supplies from
+// crypto.getRandomValues (no other WASI import, no node:wasi); the export set (the twenty-eight
+// kcore_* functions plus malloc/free), kcore_abi_version() == 1, kcore_fips_mode() == 0
 // with no indicator and a module description, SHAKE256("") -> 32 bytes
 // against the canonical vector, ML-KEM-1024 and ML-KEM-768 keypair/encaps/decaps round trips, and an
-// ML-DSA-87 keypair/sign/verify round trip. With the selftest vectors (tests/gen_vectors.py output)
-// it also runs every canonical.mlkem case (the public key from the case's seed must equal the
-// byte-frozen cross-SDK key) and every acvp case (NIST ACVP sample vectors, including ML-DSA-87
-// keygen, signing and verification), with the same expectations as tests/kcore_selftest.c.
-// Prints "WASMCHECK ok" (exit 0) or "WASMCHECK FAIL <step>" (exit 1).
+// ML-DSA-87 keypair/sign/verify round trip; since 0.5.0 kcore_random (two draws differ, refusals),
+// AES-256-GCM and ML-KEM sealed-message round trips with tampered inputs refused (-1, output
+// untouched), and ML-DSA-87 generate/sign_hedged/verify. With the selftest vectors
+// (tests/gen_vectors.py output) it also runs every canonical.mlkem case (the public key from the
+// case's seed must equal the byte-frozen cross-SDK key), the two frozen SDK envelopes as open known
+// answers, every acvp case (NIST ACVP sample vectors, including ML-DSA-87 keygen, signing and
+// verification, and NIST CAVP AES-256-GCM) and every wycheproof case, with the same expectations as
+// tests/kcore_selftest.c. Prints "WASMCHECK ok" (exit 0) or "WASMCHECK FAIL <step>" (exit 1).
 import { readFileSync } from 'node:fs'
-import { WASI } from 'node:wasi'
+import { webcrypto } from 'node:crypto'
 
 const NAMES = [
-  'kcore_abi_version', 'kcore_chains_hex', 'kcore_fips_mode', 'kcore_last_indicator', 'kcore_mldsa87_keypair',
-  'kcore_mldsa87_sign', 'kcore_mldsa87_verify', 'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
-  'kcore_mlkem1024_keypair', 'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_keypair',
-  'kcore_module_info', 'kcore_shake256', 'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
+  'kcore_abi_version', 'kcore_aes256gcm_open', 'kcore_aes256gcm_seal', 'kcore_chains_hex', 'kcore_fips_mode',
+  'kcore_last_indicator', 'kcore_mldsa87_generate', 'kcore_mldsa87_keypair', 'kcore_mldsa87_sign',
+  'kcore_mldsa87_sign_hedged', 'kcore_mldsa87_verify', 'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
+  'kcore_mlkem1024_generate', 'kcore_mlkem1024_keypair', 'kcore_mlkem1024_open', 'kcore_mlkem1024_seal',
+  'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_generate', 'kcore_mlkem768_keypair',
+  'kcore_mlkem768_open', 'kcore_mlkem768_seal', 'kcore_module_info', 'kcore_random', 'kcore_shake256',
+  'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
 ]
 // Entry points and key/ciphertext lengths per parameter set; a case without "set" is ML-KEM-1024.
 const SETS = {
-  1024: { pk: 1568, sk: 3168, ct: 1568, keypair: 'kcore_mlkem1024_keypair', encaps: 'kcore_mlkem1024_encaps', decaps: 'kcore_mlkem1024_decaps' },
-  768: { pk: 1184, sk: 2400, ct: 1088, keypair: 'kcore_mlkem768_keypair', encaps: 'kcore_mlkem768_encaps', decaps: 'kcore_mlkem768_decaps' }
+  1024: { pk: 1568, sk: 3168, ct: 1568, over: 1596, keypair: 'kcore_mlkem1024_keypair', encaps: 'kcore_mlkem1024_encaps', decaps: 'kcore_mlkem1024_decaps', generate: 'kcore_mlkem1024_generate', seal: 'kcore_mlkem1024_seal', open: 'kcore_mlkem1024_open' },
+  768: { pk: 1184, sk: 2400, ct: 1088, over: 1116, keypair: 'kcore_mlkem768_keypair', encaps: 'kcore_mlkem768_encaps', decaps: 'kcore_mlkem768_decaps', generate: 'kcore_mlkem768_generate', seal: 'kcore_mlkem768_seal', open: 'kcore_mlkem768_open' }
 }
 const DSA = { pk: 2592, sk: 4896, sig: 4627 }
 const EMPTY_32 = '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
@@ -39,14 +47,28 @@ if (process.argv.length !== 3 && process.argv.length !== 4) {
 }
 
 let instance
-try {
-  const wasi = new WASI({ version: 'preview1' })
+let randomCalls = 0
+{
   const module = await WebAssembly.compile(readFileSync(process.argv[2]))
-  instance = await WebAssembly.instantiate(module, wasi.getImportObject())
-  wasi.initialize(instance)
-} catch (e) {
-  console.error(e)
-  fail('instantiate')
+  const imports = WebAssembly.Module.imports(module)
+  const want = 'function wasi_snapshot_preview1.random_get'
+  const got = imports.map((i) => `${i.kind} ${i.module}.${i.name}`)
+  if (got.length !== 1 || got[0] !== want) fail(`imports [${got.join(', ')}], expected [${want}]`)
+  // WASI random_get(buf, len) -> errno; crypto.getRandomValues fills at most 65536 bytes per call.
+  const randomGet = (buf, len) => {
+    randomCalls++
+    for (let off = 0; off < len; off += 65536) {
+      webcrypto.getRandomValues(new Uint8Array(instance.exports.memory.buffer, buf + off, Math.min(65536, len - off)))
+    }
+    return 0
+  }
+  try {
+    instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: { random_get: randomGet } })
+    if (typeof instance.exports._initialize === 'function') instance.exports._initialize()
+  } catch (e) {
+    console.error(e)
+    fail('instantiate')
+  }
 }
 const ex = instance.exports
 
@@ -221,6 +243,100 @@ if (process.argv[3]) {
     ex.free(m)
     ex.free(x)
   }
+  // 0.5.0: NIST CAVP and Wycheproof AES-256-GCM: open gives pt (or -1, pt untouched, on a tag
+  // failure), and a valid case round-trips through seal.
+  const wy = doc.wycheproof
+  if (!wy) fail('wycheproof missing')
+  for (const c of [...acvp.aesgcm, ...wy.aesgcm]) {
+    const [key] = region(c.gkey)
+    const [aad, aadlen] = region(c.aad)
+    const [box, boxlen] = region(c.iv + c.ct + c.tag)
+    const ptlen = c.ct.length / 2
+    const pt = alloc(ptlen + 16)
+    fill(pt, ptlen + 16, 0xa5)
+    const rc = ex.kcore_aes256gcm_open(key, aad, aadlen, box, boxlen, pt)
+    if (c.valid === 0) {
+      if (rc !== -1 || !read(pt, ptlen + 16).equals(Buffer.alloc(ptlen + 16, 0xa5))) fail(`${c.id} refuse`)
+    } else {
+      if (rc !== 0 || hexAt(pt, ptlen) !== c.pt) fail(`${c.id} open`)
+      if (ex.kcore_aes256gcm_seal(key, aad, aadlen, pt, ptlen, box) !== 0) fail(`${c.id} seal`)
+      if (ex.kcore_aes256gcm_open(key, aad, aadlen, box, boxlen, pt) !== 0 || hexAt(pt, ptlen) !== c.pt) fail(`${c.id} roundtrip`)
+    }
+    for (const p of [key, aad, box, pt]) ex.free(p)
+  }
+  for (const c of doc.canonical.envelope) {
+    const s = SETS[c.set || 1024]
+    write(seed, c.eseed)
+    if (ex[s.keypair](seed, pk, sk) !== 0) fail(`${c.id} keypair`)
+    const [box, boxlen] = region(c.sealed)
+    const pt = alloc(boxlen)
+    if (ex[s.open](sk, 0, 0, box, boxlen, pt) !== 0 || hexAt(pt, boxlen - s.over) !== c.pt) fail(`${c.id} open`)
+    ex.free(box)
+    ex.free(pt)
+  }
+  for (const c of wy.mlkem) {
+    const s = SETS[c.set || 1024]
+    write(seed, c.seed)
+    if (ex[s.keypair](seed, pk, sk) !== 0 || hexAt(pk, s.pk) !== c.expect) fail(`${c.id} keypair`)
+    write(ct, c.dct)
+    if (ex[s.decaps](ct, sk, ss) !== 0 || hexAt(ss, 32) !== c.dss) fail(`${c.id} decaps`)
+  }
+  for (const c of wy.dverify) {
+    if (c.dpk.length !== 2 * DSA.pk || c.sig.length !== 2 * DSA.sig) {
+      if (c.valid !== 0) fail(`${c.id} size`)
+      continue
+    }
+    const [m, mlen] = region(c.msg)
+    const [x, xlen] = region(c.ctx)
+    write(dpk, c.dpk)
+    write(dsig, c.sig)
+    const ok = ex.kcore_mldsa87_verify(dpk, m, mlen, x, xlen, dsig) === 0
+    if (ok !== (c.valid === 1)) fail(`${c.id} verify`)
+    ex.free(m)
+    ex.free(x)
+  }
+}
+
+// 0.5.0 calls on their own: random, sealed messages with tampering and truncation, hedged signing.
+{
+  const r1 = alloc(32)
+  const r2 = alloc(32)
+  fill(r1, 32, 0xa5)
+  if (ex.kcore_random(r1, 0) !== -1 || ex.kcore_random(0, 1) !== -1 || ex.kcore_random(r1, 1048577) !== -1) fail('random refusal')
+  if (!read(r1, 32).equals(Buffer.alloc(32, 0xa5))) fail('random refusal untouched')
+  if (ex.kcore_random(r1, 32) !== 0 || ex.kcore_random(r2, 32) !== 0 || read(r1, 32).equals(read(r2, 32))) fail('random')
+  if (randomCalls < 2) fail('random_get not called')
+  ex.free(r1)
+  ex.free(r2)
+  const [msg, msglen] = region('6b636f7265207761736d')
+  const [aad, aadlen] = region('616164')
+  for (const [name, s] of Object.entries(SETS)) {
+    if (ex[s.generate](pk, sk) !== 0) fail(`generate${name}`)
+    const n = s.over + msglen
+    const box = alloc(n)
+    const pt = alloc(msglen)
+    if (ex[s.seal](pk, aad, aadlen, msg, msglen, box) !== 0) fail(`seal${name}`)
+    if (ex[s.open](sk, aad, aadlen, box, n, pt) !== 0 || !read(pt, msglen).equals(read(msg, msglen))) fail(`open${name}`)
+    fill(pt, msglen, 0xa5)
+    for (const i of [0, s.ct - 1, s.ct, s.ct + 11, s.ct + 12, n - 17, n - 16, n - 1]) {
+      const b = new Uint8Array(ex.memory.buffer, box + i, 1)
+      b[0] ^= 1
+      if (ex[s.open](sk, aad, aadlen, box, n, pt) !== -1) fail(`open${name} tamper ${i}`)
+      b[0] ^= 1
+    }
+    for (let len = 0; len < n; len++) {
+      if (ex[s.open](sk, aad, aadlen, box, len, pt) !== -1) fail(`open${name} truncated ${len}`)
+    }
+    if (ex[s.open](sk, 0, 0, box, n, pt) !== -1) fail(`open${name} aad`)
+    if (!read(pt, msglen).equals(Buffer.alloc(msglen, 0xa5))) fail(`open${name} untouched`)
+    ex.free(box)
+    ex.free(pt)
+  }
+  if (ex.kcore_mldsa87_generate(dpk, dsk) !== 0) fail('mldsa87 generate')
+  if (ex.kcore_mldsa87_sign_hedged(dsk, msg, msglen, 0, 0, dsig) !== 0) fail('mldsa87 sign_hedged')
+  if (ex.kcore_mldsa87_verify(dpk, msg, msglen, 0, 0, dsig) !== 0) fail('mldsa87 verify hedged')
+  ex.free(msg)
+  ex.free(aad)
 }
 for (const p of [out, seed, coins, pk, sk, ct, ss, dss, dseed, drnd, dpk, dsk, dsig]) ex.free(p)
 

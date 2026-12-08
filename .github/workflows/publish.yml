@@ -97,6 +97,8 @@ jobs:
       - name: Make source tarball
         run: python3 .github/scripts/make-source-tarball.py --name knishio-crypto-core --version "${{ needs.version-gate.outputs.version }}" --out dist
 
+      # The default build needs the static libcrypto: built from the extracted tarball's own
+      # scripts/build-openssl-default.sh and fips/openssl.pin (OpenSSL source sha256-checked).
       - name: Build + ctest from the extracted tarball (isolated from the checkout)
         env:
           VERSION: ${{ needs.version-gate.outputs.version }}
@@ -105,7 +107,9 @@ jobs:
           SRC="$RUNNER_TEMP/src/knishio-crypto-core-$VERSION-src"
           mkdir -p "$RUNNER_TEMP/src"
           tar -xzf "dist/knishio-crypto-core-$VERSION-src.tar.gz" -C "$RUNNER_TEMP/src"
-          cmake -S "$SRC" -B "$RUNNER_TEMP/src-build" -DCMAKE_BUILD_TYPE=Release -DKCORE_BUILD_TESTS=ON
+          bash "$SRC/scripts/build-openssl-default.sh" host "$RUNNER_TEMP/openssl-default"
+          cmake -S "$SRC" -B "$RUNNER_TEMP/src-build" -DCMAKE_BUILD_TYPE=Release -DKCORE_BUILD_TESTS=ON \
+            -DKCORE_OPENSSL_ROOT="$RUNNER_TEMP/openssl-default"
           cmake --build "$RUNNER_TEMP/src-build" -j"$(nproc)"
           ctest --test-dir "$RUNNER_TEMP/src-build" --output-on-failure
 
@@ -116,9 +120,10 @@ jobs:
           if-no-files-found: error
 
   # The CycloneDX SBOM attached to the Release (knishio-crypto-core-<ver>.cdx.json), from the
-  # committed .github/sbom-components.json, checked against the mlkem-native gitlink. It runs
-  # on dispatch too, so a dry run proves generation. No OSV scan here: ci.yml and audit.yml
-  # gate on that.
+  # committed .github/sbom-components.json, checked against the mlkem-native gitlink, and the
+  # cryptographic bill of materials (knishio-crypto-core-<ver>.cbom.cdx.json, CycloneDX 1.6,
+  # scripts/cbom.py) validated offline against the vendored 1.6 schemas. It runs on dispatch
+  # too, so a dry run proves generation. No OSV scan here: ci.yml and audit.yml gate on that.
   sbom:
     name: SBOM (CycloneDX)
     needs: version-gate
@@ -131,6 +136,16 @@ jobs:
 
       - name: Generate SBOM
         run: bash .github/scripts/sbom.sh
+
+      - name: Generate and validate CBOM
+        run: |
+          set -euo pipefail
+          VERSION="$(bash .github/scripts/check-version.sh | sed -n 's/^OK: version is \([^ ]*\).*/\1/p')"
+          [ -n "$VERSION" ] || { echo "::error::could not read the version"; exit 1; }
+          python3 scripts/cbom.py "$VERSION" "sbom-out/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          python3 -m venv "$RUNNER_TEMP/cbom-venv"
+          "$RUNNER_TEMP/cbom-venv/bin/pip" install --require-hashes -r tests/cbom/requirements.txt
+          "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "sbom-out/knishio-crypto-core-$VERSION.cbom.cdx.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

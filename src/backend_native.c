@@ -9,6 +9,7 @@
  * Cortex-A72 build: x1_scalar and x4_v8a_scalar), otherwise portable C. Every kcmld* symbol is
  * compiled by mldsa_native_unit.c under the `kcmld` namespace.
  */
+#include "kcore.h"
 #include "kcore_backend.h"
 
 /* keccakf1600.h:20-96 under MLK_NAMESPACE(x) == kcmlk_##x. The x4 state layout is
@@ -156,13 +157,28 @@ int kb_chains_hex(char *chunks, const int *counts, size_t n, int ways) {
     return 0;
 }
 
+/* A NULL seed, coins or rnd (the 0.5.0 calls) is drawn here from kb_random and wiped after use. */
 int kb_mlkem_keypair(int k, const uint8_t seed[64], uint8_t *pk, uint8_t *sk) {
-    int rc = k == KB_MLKEM1024 ? kcmlk1024_keypair_derand(pk, sk, seed) : kcmlk768_keypair_derand(pk, sk, seed);
+    uint8_t fresh[KCORE_MLKEM_SEED];
+    int rc = -1;
+    if (seed == NULL) {
+        if (kb_random(fresh, sizeof fresh) != 0) return -1;
+        seed = fresh;
+    }
+    rc = k == KB_MLKEM1024 ? kcmlk1024_keypair_derand(pk, sk, seed) : kcmlk768_keypair_derand(pk, sk, seed);
+    kcore_wipe(fresh, sizeof fresh);
     return rc == 0 ? 0 : -1;
 }
 
 int kb_mlkem_encaps(int k, const uint8_t *pk, const uint8_t coins[32], uint8_t *ct, uint8_t ss[32]) {
-    int rc = k == KB_MLKEM1024 ? kcmlk1024_enc_derand(ct, ss, pk, coins) : kcmlk768_enc_derand(ct, ss, pk, coins);
+    uint8_t fresh[KCORE_MLKEM_COINS];
+    int rc = -1;
+    if (coins == NULL) {
+        if (kb_random(fresh, sizeof fresh) != 0) return -1;
+        coins = fresh;
+    }
+    rc = k == KB_MLKEM1024 ? kcmlk1024_enc_derand(ct, ss, pk, coins) : kcmlk768_enc_derand(ct, ss, pk, coins);
+    kcore_wipe(fresh, sizeof fresh);
     return rc == 0 ? 0 : -1;
 }
 
@@ -172,18 +188,31 @@ int kb_mlkem_decaps(int k, const uint8_t *ct, const uint8_t *sk, uint8_t ss[32])
 }
 
 int kb_mldsa87_keypair(const uint8_t seed[32], uint8_t *pk, uint8_t *sk) {
-    return kcmld_keypair_internal(pk, sk, seed) == 0 ? 0 : -1;
+    uint8_t fresh[KCORE_MLDSA_SEED];
+    if (seed == NULL) {
+        if (kb_random(fresh, sizeof fresh) != 0) return -1;
+        seed = fresh;
+    }
+    int rc = kcmld_keypair_internal(pk, sk, seed);
+    kcore_wipe(fresh, sizeof fresh);
+    return rc == 0 ? 0 : -1;
 }
 
 /* FIPS 204 Algorithm 2: M' = 0x00 || len(ctx) || ctx || M, with the prefix passed separately. */
 int kb_mldsa87_sign(const uint8_t *sk, const uint8_t *msg, size_t msglen, const uint8_t *ctx, size_t ctxlen,
                     const uint8_t rnd[32], uint8_t *sig) {
     uint8_t pre[2 + 255];
+    uint8_t fresh[KCORE_MLDSA_RND];
+    if (rnd == NULL) {
+        if (kb_random(fresh, sizeof fresh) != 0) return -1;
+        rnd = fresh;
+    }
     pre[0] = 0;
     pre[1] = (uint8_t)ctxlen;
     if (ctxlen != 0) memcpy(pre + 2, ctx, ctxlen);
     int rc = kcmld_signature_internal(sig, msg, msglen, pre, 2 + ctxlen, rnd, sk, 0);
     kcore_wipe(pre, sizeof pre);
+    kcore_wipe(fresh, sizeof fresh);
     return rc == 0 ? 0 : -1;
 }
 
@@ -198,6 +227,10 @@ int kb_last_indicator(void) { return -1; }
 
 void kb_op_begin(void) {}
 
+#if !defined(KCORE_AES_INFO)
+#error "the build defines KCORE_AES_INFO (the AES-256-GCM implementation, for kcore_module_info)"
+#endif
+
 const char *kb_module_info(void) {
-    return "kcore native: mlkem-native 1.2.0 (0ba906cb), mldsa-native 2.1.0 (c9999d77)";
+    return "kcore native: mlkem-native 1.2.0 (0ba906cb), mldsa-native 2.1.0 (c9999d77), AES-256-GCM " KCORE_AES_INFO;
 }

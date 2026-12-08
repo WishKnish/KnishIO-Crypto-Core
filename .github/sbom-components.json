@@ -25,6 +25,31 @@
         {"name": "knishio:commit", "value": "c9999d77599a9f0f0281ad745ad59a83f177b22c"},
         {"name": "knishio:verify:submodule", "value": "external/mldsa-native"}
       ]
+    },
+    {
+      "type": "library",
+      "name": "BearSSL",
+      "version": "0.6+git.7bea48e5",
+      "licenses": [{"license": {"id": "MIT"}}],
+      "purl": "pkg:generic/bearssl@7bea48e5e850ab4cafbe68d3765cdaba13a86d6f?vcs_url=git%2Bhttps://www.bearssl.org/git/BearSSL",
+      "externalReferences": [{"type": "vcs", "url": "https://www.bearssl.org/git/BearSSL"}],
+      "properties": [
+        {"name": "knishio:commit", "value": "7bea48e5e850ab4cafbe68d3765cdaba13a86d6f"},
+        {"name": "knishio:vendored", "value": "external/bearssl (source subset, per-file sha256 in external/bearssl/PIN); wasm32 package only"}
+      ]
+    },
+    {
+      "type": "library",
+      "group": "openssl",
+      "name": "openssl",
+      "version": "3.5.9",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "purl": "pkg:generic/openssl@3.5.9?download_url=https://www.openssl.org/source/openssl-3.5.9.tar.gz",
+      "hashes": [{"alg": "SHA-256", "content": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"}],
+      "externalReferences": [{"type": "distribution", "url": "https://www.openssl.org/source/openssl-3.5.9.tar.gz"}],
+      "properties": [
+        {"name": "knishio:linked", "value": "static libcrypto, trimmed (scripts/build-openssl-default.sh, fips/openssl.pin); native packages only"}
+      ]
     }
   ]
 }

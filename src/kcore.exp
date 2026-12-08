@@ -15,3 +15,14 @@ _kcore_mldsa87_verify
 _kcore_fips_mode
 _kcore_last_indicator
 _kcore_module_info
+_kcore_random
+_kcore_aes256gcm_seal
+_kcore_aes256gcm_open
+_kcore_mlkem1024_generate
+_kcore_mlkem768_generate
+_kcore_mlkem1024_seal
+_kcore_mlkem1024_open
+_kcore_mlkem768_seal
+_kcore_mlkem768_open
+_kcore_mldsa87_generate
+_kcore_mldsa87_sign_hedged

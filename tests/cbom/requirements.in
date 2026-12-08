@@ -1,0 +1,4 @@
+# tests/cbom/validate.py only. Compiled to requirements.txt with hashes:
+#   uv pip compile tests/cbom/requirements.in --python-version 3.12 --generate-hashes \
+#     --exclude-newer <today minus 7 days> -o tests/cbom/requirements.txt
+jsonschema==4.26.0

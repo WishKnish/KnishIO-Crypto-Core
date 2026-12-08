@@ -1,0 +1,30 @@
+# BearSSL source subset vendored for kcore's WebAssembly AES-256-GCM (src/aes_gcm_bearssl.c).
+# Shell syntax: KEY=value. Files are byte-identical to upstream at the commit below (checked
+# 2026-12-07 by cloning BEARSSL_URL and comparing every file with cmp).
+# Only aes_ct, aes_ct_enc, aes_ct_ctr and ghash_ctmul32 are compiled; inc/*.h, src/config.h and
+# src/inner.h are the headers they include (inner.h includes bearssl.h, which includes every inc/ header).
+BEARSSL_URL=https://www.bearssl.org/git/BearSSL
+BEARSSL_COMMIT=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
+BEARSSL_COMMIT_DATE=2026-04-06T09:40:05-04:00
+BEARSSL_LICENSE=MIT
+# sha256 per file (path relative to external/bearssl):
+# 771bf18c8633ea69ec9b07d2e604c4b99b7bef41b0f5ce6385d24df4448f61ca LICENSE.txt
+# 8543ceb43850a5121782ebb0cff767a610ea7d215b1ad57ff9866deca214e92f inc/bearssl.h
+# 9d90afbc65535335517c028817ac0704af6b58971f2c262a65eb26e0b4099201 inc/bearssl_aead.h
+# a00b4a48c42c824f2ec4ee775672df9cec86ad455b08cb8ae7eb8c89e63d082a inc/bearssl_block.h
+# 6e9eb7490b5b256f9a98bea86906e008bd0d5f2bf1423c9c2eeb7af29ad1e9df inc/bearssl_ec.h
+# d31186fcdfe224965d1028592d1df78e1a10cb61fb8830fdafac847921e26572 inc/bearssl_hash.h
+# a40c14a7a71d5b4fa21f8485d7ad3975d3a37b9cd8b9f72cd0fa032af8105614 inc/bearssl_hmac.h
+# e4cf36cab1c4692e4bba034c9e257c630e8e370c8e40d38b8fa106c7b4dbf8d5 inc/bearssl_kdf.h
+# ef36260e8568e5927178e92c2aab849be71bc07414c01baeb1d12a3a51a82c3e inc/bearssl_pem.h
+# 0162e674d6c49425bfa0e8e9c79b3d850530e7928288930284fb7ac940a12b17 inc/bearssl_prf.h
+# 968335e8a2957e5bf64cb0b6b1f916e53bc330e8c66d5f2d2f658f415a56dd44 inc/bearssl_rand.h
+# 2d4ee476ce67c6361c0e3792e192a12297dd29c039272c03dd0ab4225ed534c1 inc/bearssl_rsa.h
+# 1d11c6ca7563f974d6f6d847ed435900c66e4e9d7b8b88ce88be402db5727414 inc/bearssl_ssl.h
+# a0680ddf9d1ba6d3bbf3e9436ed295c208d022a1a2d73cd51c520a4f93c11699 inc/bearssl_x509.h
+# 7fcf78414405f4f747758dd9c4aaa2c4993dfd123bb2e5240e943b3b9e1eae56 src/config.h
+# 06d2862b8b5cc24f9322ca9cb8f53f71c3628457c130514e70144af7209d58c3 src/hash/ghash_ctmul32.c
+# b63fec8b61524fb595675d31f1cd2657eb7ef37c13aad5e89670f4feb7bca697 src/inner.h
+# 673c1c82e9a62ba349b806674249b62ed3116482f06f433f6ce71decd9413f0c src/symcipher/aes_ct.c
+# 24daa62d8b2da192b02b8b208be08d92d77ff7c4818953bcf6a2dd0069010654 src/symcipher/aes_ct_ctr.c
+# 71c32d29383af46ef103359210773f4f76c3529f8abc38c0d35b074dc10130bd src/symcipher/aes_ct_enc.c

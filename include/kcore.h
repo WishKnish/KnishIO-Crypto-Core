@@ -2,9 +2,10 @@
  * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
- * ML-KEM-1024/768, ML-DSA-87).
+ * ML-KEM-1024/768, ML-DSA-87, and since 0.5.0 random bytes, AES-256-GCM, ML-KEM sealed messages and
+ * key generation from kcore's own randomness).
  * Every function except kcore_abi_version, kcore_fips_mode and kcore_last_indicator returns 0 on
- * success and -1 on invalid arguments; on -1 no output is touched.
+ * success and -1 on invalid arguments or failure; on -1 no output is touched.
  *
  * Stack: the ML-DSA-87 calls use about 73 KiB (keypair), 110 KiB (sign) and 68 KiB (verify) of
  * stack (MLD_TOTAL_ALLOC_87_* in mldsa-native plus the wrappers' own buffers); call them on a
@@ -21,9 +22,9 @@ extern "C" {
 #endif
 
 #define KCORE_VERSION_MAJOR 0
-#define KCORE_VERSION_MINOR 4
+#define KCORE_VERSION_MINOR 5
 #define KCORE_VERSION_PATCH 0
-#define KCORE_VERSION_STRING "0.4.0"
+#define KCORE_VERSION_STRING "0.5.0"
 #define KCORE_ABI_VERSION 1
 
 #if defined(_WIN32)
@@ -54,6 +55,18 @@ extern "C" {
 #define KCORE_MLDSA_SEED 32
 #define KCORE_MLDSA_RND 32
 #define KCORE_MLDSA_CTX_MAX 255
+
+/* AES-256-GCM and sealed messages (since 0.5.0). */
+#define KCORE_AES256_KEY 32
+#define KCORE_GCM_IV 12
+#define KCORE_GCM_TAG 16
+/* Plaintext, ciphertext and associated-data limit, each (1 GiB). */
+#define KCORE_AEAD_MAX 1073741824u
+/* Most bytes one kcore_random call writes (1 MiB). */
+#define KCORE_RANDOM_MAX 1048576u
+/* Bytes a sealed message adds to its plaintext: KEM ciphertext, IV and tag. */
+#define KCORE_MLKEM1024_SEAL_OVERHEAD (1568 + 12 + 16) /* 1596 */
+#define KCORE_MLKEM768_SEAL_OVERHEAD (1088 + 12 + 16)  /* 1116 */
 
 /* kcore_module_info never needs more than this many bytes, terminating NUL included. */
 #define KCORE_MODULE_INFO_MAX 256
@@ -112,6 +125,53 @@ KCORE_API int kcore_last_indicator(void);
  * version, build) to out. cap must hold the description and its NUL; KCORE_MODULE_INFO_MAX always
  * does. */
 KCORE_API int kcore_module_info(char *out, size_t cap);
+
+/*
+ * Since 0.5.0 (ELF version node KCORE_1.4): calls whose randomness comes from inside kcore. The
+ * default build reads the operating system's generator (getrandom on Linux and Android, getentropy
+ * on macOS and WebAssembly, ProcessPrng on Windows) and never falls back to a weaker source; the
+ * FIPS build lets the module generate it. Pointer rules as above: a pointer may be NULL only when
+ * its length is 0. Output buffers must not overlap inputs; identical pointers are refused.
+ */
+
+/* Writes len (1..KCORE_RANDOM_MAX) random bytes to out. */
+KCORE_API int kcore_random(uint8_t *out, size_t len);
+
+/* AES-256-GCM with a random 96-bit IV generated inside kcore. Writes IV || ciphertext || tag
+ * (ptlen + 28 bytes) to out; ptlen and aadlen 0..KCORE_AEAD_MAX. Because the IV is random, NIST
+ * SP 800-38D section 8.3 limits one key to 2^32 seal calls; kcore keeps no count, the caller must. */
+KCORE_API int kcore_aes256gcm_seal(const uint8_t key[32], const uint8_t *aad, size_t aadlen, const uint8_t *pt,
+                                   size_t ptlen, uint8_t *out);
+/* Opens IV || ciphertext || tag (inlen 28..KCORE_AEAD_MAX + 28) into pt (inlen - 28 bytes). The tag
+ * is checked before any plaintext reaches pt; on -1 pt is untouched. May allocate up to inlen bytes
+ * of scratch (allocation failure returns -1). */
+KCORE_API int kcore_aes256gcm_open(const uint8_t key[32], const uint8_t *aad, size_t aadlen, const uint8_t *in,
+                                   size_t inlen, uint8_t *pt);
+
+/* Key pairs from fresh randomness; the seed never leaves kcore. */
+KCORE_API int kcore_mlkem1024_generate(uint8_t pk[1568], uint8_t sk[3168]);
+KCORE_API int kcore_mlkem768_generate(uint8_t pk[1184], uint8_t sk[2400]);
+KCORE_API int kcore_mldsa87_generate(uint8_t pk[2592], uint8_t sk[4896]);
+
+/* Sealed message to an ML-KEM public key: KEM ciphertext || IV || AES-256-GCM ciphertext || tag,
+ * ptlen + KCORE_MLKEM1024_SEAL_OVERHEAD (or ..._768_...) bytes. The 32-byte shared secret is the
+ * AES-256 key; aad (0..KCORE_AEAD_MAX bytes) is authenticated, not encrypted. With empty aad the
+ * format equals the KnishIO SDK wallet envelope (cipherText, then encryptedMessage). */
+KCORE_API int kcore_mlkem1024_seal(const uint8_t pk[1568], const uint8_t *aad, size_t aadlen, const uint8_t *pt,
+                                   size_t ptlen, uint8_t *out);
+/* Opens a sealed message (inlen >= overhead) into pt (inlen - overhead bytes); -1 with pt untouched
+ * when the key, the aad or any byte of the message does not match. */
+KCORE_API int kcore_mlkem1024_open(const uint8_t sk[3168], const uint8_t *aad, size_t aadlen, const uint8_t *in,
+                                   size_t inlen, uint8_t *pt);
+KCORE_API int kcore_mlkem768_seal(const uint8_t pk[1184], const uint8_t *aad, size_t aadlen, const uint8_t *pt,
+                                  size_t ptlen, uint8_t *out);
+KCORE_API int kcore_mlkem768_open(const uint8_t sk[2400], const uint8_t *aad, size_t aadlen, const uint8_t *in,
+                                  size_t inlen, uint8_t *pt);
+
+/* Hedged ML-DSA-87 signing (FIPS 204) with rnd generated inside kcore; same arguments as
+ * kcore_mldsa87_sign without rnd. */
+KCORE_API int kcore_mldsa87_sign_hedged(const uint8_t sk[4896], const uint8_t *msg, size_t msglen,
+                                        const uint8_t *ctx, size_t ctxlen, uint8_t sig[4627]);
 
 #ifdef __cplusplus
 }
