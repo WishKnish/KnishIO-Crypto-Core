@@ -53,7 +53,7 @@ else()
     set(KCORE_FIPS_OUTPUT kcore-fips)
 endif()
 
-add_library(kcore-fips SHARED src/kcore.c src/backend_ossl.c)
+add_library(kcore-fips SHARED src/kcore.c src/backend_ossl.c src/evp_extra.c src/lms_verify.c)
 add_library(KnishIO::kcore-fips ALIAS kcore-fips)
 target_compile_definitions(kcore-fips PRIVATE
     KCORE_BUILDING
@@ -127,12 +127,14 @@ if(KCORE_BUILD_TESTS)
     set(KCORE_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cross-platform-test-vectors.json)
     set(KCORE_ACVP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/acvp-kcore-vectors.json)
     set(KCORE_WYCHEPROOF_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wycheproof-kcore.json)
+    set(KCORE_LMS_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lms-kcore-vectors.json)
     add_custom_command(
         OUTPUT ${KCORE_VECTORS}
         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py
-                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
+                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${KCORE_LMS_FIXTURE}
+                ${CMAKE_BINARY_DIR}/vectors
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE}
-                ${KCORE_WYCHEPROOF_FIXTURE}
+                ${KCORE_WYCHEPROOF_FIXTURE} ${KCORE_LMS_FIXTURE}
         COMMENT "Generating kcore selftest vectors"
         VERBATIM)
     add_custom_target(kcore_vectors ALL DEPENDS ${KCORE_VECTORS})
@@ -140,6 +142,7 @@ if(KCORE_BUILD_TESTS)
     add_executable(kcore_selftest tests/kcore_selftest.c)
     target_link_libraries(kcore_selftest PRIVATE kcore-fips)
     target_include_directories(kcore_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(kcore_selftest PRIVATE KCORE_HAVE_P384=1)
     add_executable(kcore_loadtest tests/kcore_loadtest.c)
     target_link_libraries(kcore_loadtest PRIVATE ${CMAKE_DL_LIBS})
     add_dependencies(kcore_loadtest kcore-fips)
@@ -147,13 +150,15 @@ if(KCORE_BUILD_TESTS)
     target_link_libraries(kcore_fips_check PRIVATE kcore-fips Threads::Threads)
 
     enable_testing()
-    # 4438 cases since 0.5.0 (CAVP AES-GCM, Wycheproof, SDK envelopes added); the skip count is
-    # unchanged because none of the new cases pins an output of caller randomness. Both lines were
-    # measured on 2026-12-07 (Ubuntu 24.04 arm64, OpenSSL FIPS Provider 3.5.9).
+    # 4438 cases since 0.5.0 (CAVP AES-GCM, Wycheproof, SDK envelopes added) and 5512 since 0.6.0
+    # (Wycheproof HMAC-SHA-384, HKDF-SHA-384 and P-384 ECDH, the LMS vectors); the skip count is
+    # unchanged because none of the new cases pins an output of caller randomness. The 0.5.0 lines
+    # were measured on 2026-12-07 (Ubuntu 24.04 arm64), the 0.6.0 lines on 2026-12-09 (Debian trixie
+    # arm64), both with the OpenSSL FIPS Provider 3.5.9.
     if(KCORE_FIPS_TEST_HOOKS)
-        set(KCORE_FIPS_SELFTEST "SELFTEST ok 4438 mode 2 skipped 0\n")
+        set(KCORE_FIPS_SELFTEST "SELFTEST ok 5512 mode 2 skipped 0\n")
     else()
-        set(KCORE_FIPS_SELFTEST "SELFTEST ok 4438 mode 1 skipped 65\n")
+        set(KCORE_FIPS_SELFTEST "SELFTEST ok 5512 mode 1 skipped 65\n")
     endif()
     add_test(NAME selftest COMMAND kcore_selftest ${KCORE_VECTORS})
     set_tests_properties(selftest PROPERTIES PASS_REGULAR_EXPRESSION "${KCORE_FIPS_SELFTEST}")
@@ -194,7 +199,7 @@ endif()
 # --- lint --------------------------------------------------------------------------------------
 find_program(CLANG_TIDY_EXE NAMES clang-tidy)
 if(CLANG_TIDY_EXE)
-    set(KCORE_LINT_SOURCES src/kcore.c src/backend_ossl.c)
+    set(KCORE_LINT_SOURCES src/kcore.c src/backend_ossl.c src/evp_extra.c src/lms_verify.c)
     if(KCORE_BUILD_TESTS)
         list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c tests/kcore_loadtest.c tests/kcore_fips_check.c)
     endif()

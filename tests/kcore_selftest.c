@@ -26,7 +26,12 @@
  * kcore_selftest_hooks binary, never packaged) it also injects the cases' seeds, rnd, coins and IVs
  * into the 0.5.0 calls and pins their outputs: generate against ACVP keyGen, sign_hedged against ACVP
  * sigGen, aes256gcm_seal against CAVP/Wycheproof, and the sealed-message layout against ACVP
- * encapsulation. Prints "SELFTEST ok <n>" (hooks build: "SELFTEST ok <n> hooks <h>") or
+ * encapsulation. Since 0.6.0: Wycheproof HMAC-SHA-384 ("hmac384"), HKDF-SHA-384 ("hkdf384") and P-384
+ * ECDH ("ecdh384"; every case -1 in a build without P-384, i.e. without KCORE_HAVE_P384), the LMS
+ * vectors ("lms": NIST ACVP sigVer and RFC 8554 Appendix F split into single trees, with tampered
+ * signatures, messages and q), and check_v06(): SHA-256/384 and HMAC-SHA-384 known answers, a P-384
+ * agreement and refused public keys, the ML-KEM key checks on good and corrupted keys, and the
+ * argument contract. Prints "SELFTEST ok <n>" (hooks build: "SELFTEST ok <n> hooks <h>") or
  * "SELFTEST FAIL <case id>".
  */
 #if !defined(_WIN32)
@@ -395,6 +400,266 @@ static int check_envelope(const struct mlkem_set *m, const char *line, const cha
     return m->open(sk, NULL, 0, in, inlen, pt) != -1 || touched(pt, sizeof pt, 0xA5);
 }
 
+/* --- 0.6.0 ------------------------------------------------------------------------------------- */
+
+/* What kcore_last_indicator() must report after a successful kcore_lms_verify: none in the default
+ * build, 0 (not approved) in the FIPS build, whose module performs only the SHA-256 calls. */
+static int bad_lms_ind(void) { return kcore_last_indicator() != (g_mode == 0 ? -1 : 0); }
+
+static long int_field(const char *line, const char *name) {
+    size_t len = 0;
+    const char *v = vr_field(line, name, &len);
+    return v != NULL ? strtol(v, NULL, 10) : -1;
+}
+
+/* Wycheproof HMAC-SHA-384 (hmac384 = key, msg, tag, tlen, valid): the first tlen bytes of the
+ * 48-byte HMAC equal tag exactly when the case is valid. */
+static int check_hmac384(const char *line, const char *v, size_t len, uint8_t *msg, size_t msgcap) {
+    uint8_t key[256], tag[KCORE_SHA384_LEN], out[KCORE_SHA384_LEN];
+    size_t msglen = 0, taglen = 0;
+    long tlen = int_field(line, "tlen");
+    int valid = valid_field(line);
+    if (valid < 0 || tlen < 1 || tlen > KCORE_SHA384_LEN || len % 2 != 0 || len / 2 > sizeof key) return 1;
+    if (vr_unhex(v, len, key) != 0 || hex_var(line, "msg", msg, msgcap, &msglen) != 0) return 1;
+    if (hex_var(line, "tag", tag, sizeof tag, &taglen) != 0) return 1;
+    if (kcore_hmac_sha384(key, len / 2, msg, msglen, out) != 0 || bad_ind(0)) return 1;
+    int match = taglen == (size_t)tlen && memcmp(out, tag, taglen) == 0;
+    return match != valid;
+}
+
+/* Wycheproof HKDF-SHA-384 (hkdf384 = ikm, salt, info, size, okm, valid): okm for a valid case; an
+ * invalid case (size above 12240) is refused with the output untouched. */
+static int check_hkdf384(const char *line, const char *v, size_t len) {
+    uint8_t ikm[256], salt[256], info[256], okm[KCORE_HKDF_SHA384_MAX], out[KCORE_HKDF_SHA384_MAX + 1];
+    size_t saltlen = 0, infolen = 0, okmlen = 0;
+    long size = int_field(line, "size");
+    int valid = valid_field(line);
+    if (valid < 0 || size < 1 || len % 2 != 0 || len / 2 > sizeof ikm || vr_unhex(v, len, ikm) != 0) return 1;
+    if (hex_var(line, "salt", salt, sizeof salt, &saltlen) != 0 || hex_var(line, "info", info, sizeof info, &infolen) != 0) {
+        return 1;
+    }
+    if (hex_var(line, "okm", okm, sizeof okm, &okmlen) != 0 || (size_t)size > sizeof out) return 1;
+    memset(out, 0xA5, sizeof out);
+    int rc = kcore_hkdf_sha384(salt, saltlen, ikm, len / 2, info, infolen, out, (size_t)size);
+    if (valid == 0) return rc != -1 || touched(out, sizeof out, 0xA5);
+    return rc != 0 || bad_ind(0) || okmlen != (size_t)size || memcmp(out, okm, okmlen) != 0;
+}
+
+/* Wycheproof P-384 ECDH (ecdh384 = private key, pub, shared, valid): a valid case passes
+ * kcore_p384_check_pk and gives shared; an invalid one (a point off the curve) is refused by both
+ * calls with ss untouched. Without P-384 every case is -1. */
+static int check_ecdh384(const char *line, const char *v, size_t len) {
+    uint8_t sk[KCORE_P384_SK], pub[KCORE_P384_PK], want[KCORE_P384_SS], ss[KCORE_P384_SS];
+    size_t wantlen = 0;
+    int valid = valid_field(line);
+    if (valid < 0 || len != 2 * sizeof sk || vr_unhex(v, len, sk) != 0) return 1;
+    if (hex_field(line, "pub", pub, sizeof pub) != 0 || hex_var(line, "shared", want, sizeof want, &wantlen) != 0) {
+        return 1;
+    }
+    memset(ss, 0xA5, sizeof ss);
+    int check = kcore_p384_check_pk(pub);
+    int rc = kcore_p384_ecdh(sk, pub, ss);
+#if defined(KCORE_HAVE_P384) && KCORE_HAVE_P384
+    if (valid == 1) {
+        return check != 0 || rc != 0 || bad_ind(0) || wantlen != sizeof ss || memcmp(ss, want, sizeof ss) != 0;
+    }
+#endif
+    return check != -1 || rc != -1 || touched(ss, sizeof ss, 0xA5);
+}
+
+/* LMS (lms = pk, msg, sig, valid): kcore_lms_verify returns 0 exactly for the valid cases, which
+ * are also refused with the public key or the signature one byte short or long. */
+static int check_lms(const char *line, const char *v, size_t len, uint8_t *msg, size_t msgcap) {
+    uint8_t pk[64], sig[8192];
+    size_t msglen = 0, siglen = 0;
+    int valid = valid_field(line);
+    if (valid < 0 || len % 2 != 0 || len / 2 > sizeof pk - 1 || vr_unhex(v, len, pk) != 0) return 1;
+    if (hex_var(line, "msg", msg, msgcap, &msglen) != 0 || hex_var(line, "sig", sig, sizeof sig - 1, &siglen) != 0) {
+        return 1;
+    }
+    size_t pklen = len / 2;
+    int rc = kcore_lms_verify(pk, pklen, msg, msglen, sig, siglen);
+    if ((rc == 0) != (valid == 1)) return 1;
+    if (valid == 0) return 0;
+    if (bad_lms_ind()) return 1;
+    pk[pklen] = 0;
+    sig[siglen] = 0;
+    return kcore_lms_verify(pk, pklen - 1, msg, msglen, sig, siglen) != -1 ||
+           kcore_lms_verify(pk, pklen + 1, msg, msglen, sig, siglen) != -1 ||
+           kcore_lms_verify(pk, pklen, msg, msglen, sig, siglen - 1) != -1 ||
+           kcore_lms_verify(pk, pklen, msg, msglen, sig, siglen + 1) != -1;
+}
+
+static int hex_eq(const uint8_t *p, size_t n, const char *want) {
+    char hex[2 * KCORE_SHA384_LEN];
+    if (n > KCORE_SHA384_LEN) return 0;
+    vr_tohex(p, n, hex);
+    return memcmp(hex, want, 2 * n) == 0;
+}
+
+/* SHA-256 and SHA-384 of "" and "abc" (FIPS 180-4 examples), HMAC-SHA-384 of RFC 4231 test case
+ * 2, and the argument contract of the four calls. */
+static int check_hash_v06(void) {
+    static const uint8_t abc[3] = {'a', 'b', 'c'};
+    static const char jefe[] = "Jefe", data[] = "what do ya want for nothing?";
+    uint8_t out[KCORE_SHA384_LEN], buf[64];
+    if (kcore_sha256(NULL, 0, out) != 0 || bad_ind(0) ||
+        !hex_eq(out, 32, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) {
+        return 1;
+    }
+    if (kcore_sha256(abc, sizeof abc, out) != 0 ||
+        !hex_eq(out, 32, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) {
+        return 1;
+    }
+    if (kcore_sha384(NULL, 0, out) != 0 ||
+        !hex_eq(out, 48, "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")) {
+        return 1;
+    }
+    /* The FIPS build reports the module's indicator after kcore_sha384: approved. */
+    if (kcore_sha384(abc, sizeof abc, out) != 0 || bad_ind(0) ||
+        !hex_eq(out, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")) {
+        return 1;
+    }
+    /* RFC 4231 test case 2 uses a 4-byte key. The FIPS build's module (fipsinstall -pedantic sets
+     * hmac-key-check and hkdf-key-check) refuses HMAC keys and HKDF input keys under 112 bits
+     * (measured, docs/API-SPEC.md section 10): there the case must be -1 with out untouched, and a
+     * 13-byte HKDF key is refused while a 14-byte one works. */
+    if (g_mode != 0) {
+        uint8_t okm[32];
+        memset(out, 0xA5, sizeof out);
+        if (kcore_hmac_sha384((const uint8_t *)jefe, 4, (const uint8_t *)data, 28, out) != -1) return 1;
+        if (touched(out, sizeof out, 0xA5)) return 1;
+        memset(buf, 1, 14);
+        if (kcore_hkdf_sha384(NULL, 0, buf, 13, NULL, 0, okm, sizeof okm) != -1) return 1;
+        if (kcore_hkdf_sha384(NULL, 0, buf, 14, NULL, 0, okm, sizeof okm) != 0 || bad_ind(0)) return 1;
+        if (kcore_hmac_sha384(buf, 14, abc, sizeof abc, out) != 0 || bad_ind(0)) return 1;
+    } else if (kcore_hmac_sha384((const uint8_t *)jefe, 4, (const uint8_t *)data, 28, out) != 0 || bad_ind(0) ||
+               !hex_eq(out, 48, "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649")) {
+        return 1;
+    }
+    /* Refusals: NULL with a length, NULL output, aliased output, hkdf outlen 0 and 12241. */
+    memset(out, 0xA5, sizeof out);
+    memset(buf, 0x5A, sizeof buf);
+    if (kcore_sha256(NULL, 1, out) != -1 || kcore_sha384(NULL, 1, out) != -1 || kcore_sha256(abc, 3, NULL) != -1) return 1;
+    if (kcore_sha384(buf, 48, buf) != -1 || kcore_sha256(buf, 32, buf) != -1) return 1;
+    if (kcore_hmac_sha384(NULL, 1, abc, 3, out) != -1 || kcore_hmac_sha384(abc, 3, NULL, 1, out) != -1) return 1;
+    if (kcore_hmac_sha384(buf, 16, abc, 3, buf) != -1 || kcore_hmac_sha384(abc, 3, buf, 16, buf) != -1) return 1;
+    if (kcore_hmac_sha384(abc, 3, abc, KCORE_AEAD_MAX + 1u, out) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 0, buf, 16, NULL, 0, out, 0) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 0, buf, 16, NULL, 0, out, KCORE_HKDF_SHA384_MAX + 1u) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 1, buf, 16, NULL, 0, out, 32) != -1 || kcore_hkdf_sha384(NULL, 0, NULL, 16, NULL, 0, out, 32) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 0, buf, 16, NULL, 1, out, 32) != -1 || kcore_hkdf_sha384(NULL, 0, buf, 16, NULL, 0, NULL, 32) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 0, buf, 48, NULL, 0, buf, 32) != -1 || kcore_hkdf_sha384(buf, 48, abc, 3, NULL, 0, buf, 32) != -1) return 1;
+    if (kcore_hkdf_sha384(NULL, 0, abc, 3, buf, 16, buf, 32) != -1) return 1;
+    if (touched(out, sizeof out, 0xA5) || touched(buf, sizeof buf, 0x5A)) return 1;
+    /* info is capped at KCORE_HKDF_SHA384_INFO_MAX in every build (BearSSL alone would take more). */
+    uint8_t okm_t[32];
+    memset(okm_t, 0xA5, sizeof okm_t);
+    uint8_t *big = calloc(KCORE_HKDF_SHA384_INFO_MAX + 1u, 1);
+    if (big == NULL) return 1;
+    int info_max = kcore_hkdf_sha384(NULL, 0, buf, 16, big, KCORE_HKDF_SHA384_INFO_MAX, out, 32);
+    int info_over = kcore_hkdf_sha384(NULL, 0, buf, 16, big, KCORE_HKDF_SHA384_INFO_MAX + 1u, okm_t, 32);
+    free(big);
+    if (info_max != 0 || info_over != -1 || touched(okm_t, sizeof okm_t, 0xA5)) return 1;
+    /* saltlen 0 is the RFC 5869 default salt: equal to an explicit salt of 48 zero bytes. */
+    uint8_t zero[KCORE_SHA384_LEN] = {0}, okm1[KCORE_SHA384_LEN + 1], okm2[KCORE_SHA384_LEN + 1];
+    if (kcore_hkdf_sha384(NULL, 0, buf, 16, abc, 3, okm1, sizeof okm1) != 0 || bad_ind(0)) return 1;
+    if (kcore_hkdf_sha384(zero, sizeof zero, buf, 16, abc, 3, okm2, sizeof okm2) != 0) return 1;
+    return memcmp(okm1, okm2, sizeof okm1) != 0;
+}
+
+/* P-384: two key pairs agree in both directions, and kcore_p384_check_pk refuses a compressed
+ * prefix, Y + 1 and the all-zero point. Without P-384 the three calls return -1, outputs untouched. */
+static int check_p384_v06(void) {
+    uint8_t pk1[KCORE_P384_PK], sk1[KCORE_P384_SK], pk2[KCORE_P384_PK], sk2[KCORE_P384_SK];
+    uint8_t ss1[KCORE_P384_SS], ss2[KCORE_P384_SS], bad[KCORE_P384_PK];
+    memset(pk1, 0xA5, sizeof pk1);
+    memset(sk1, 0xA5, sizeof sk1);
+    memset(ss1, 0xA5, sizeof ss1);
+#if defined(KCORE_HAVE_P384) && KCORE_HAVE_P384
+    if (kcore_p384_generate(pk1, sk1) != 0 || bad_ind(0) || kcore_p384_generate(pk2, sk2) != 0) return 1;
+    if (pk1[0] != 0x04 || memcmp(pk1, pk2, sizeof pk1) == 0) return 1;
+    /* A public-key check is a key validation with no operation indicator: -1 in every build
+     * (measured in the FIPS build, docs/API-SPEC.md section 10). */
+    if (kcore_p384_check_pk(pk1) != 0 || kcore_last_indicator() != -1 || kcore_p384_check_pk(pk2) != 0) return 1;
+    if (kcore_p384_ecdh(sk1, pk2, ss1) != 0 || bad_ind(0) || kcore_p384_ecdh(sk2, pk1, ss2) != 0) return 1;
+    if (memcmp(ss1, ss2, sizeof ss1) != 0 || !nonzero(ss1, sizeof ss1)) return 1;
+    memcpy(bad, pk1, sizeof bad);
+    bad[0] = 0x02;
+    if (kcore_p384_check_pk(bad) != -1) return 1;
+    memcpy(bad, pk1, sizeof bad);
+    for (size_t i = sizeof bad; i-- > 49;) { /* Y + 1, big-endian with carry */
+        bad[i] = (uint8_t)(bad[i] + 1u);
+        if (bad[i] != 0) break;
+    }
+    if (kcore_p384_check_pk(bad) != -1) return 1;
+    memset(bad, 0, sizeof bad);
+    bad[0] = 0x04;
+    if (kcore_p384_check_pk(bad) != -1) return 1;
+    /* Refusals: a scalar of 0 or the group order, an aliased output, NULLs; ss stays untouched. */
+    memset(ss1, 0xA5, sizeof ss1);
+    static const uint8_t order[KCORE_P384_SK] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+        0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73};
+    uint8_t k[KCORE_P384_SK];
+    memset(k, 0, sizeof k);
+    if (kcore_p384_ecdh(k, pk2, ss1) != -1 || kcore_p384_ecdh(order, pk2, ss1) != -1) return 1;
+    memcpy(k, order, sizeof k);
+    k[sizeof k - 1]--; /* n - 1 is a valid scalar */
+    if (kcore_p384_ecdh(k, pk2, ss2) != 0) return 1;
+    if (kcore_p384_ecdh(sk1, bad, ss1) != -1 || kcore_p384_ecdh(NULL, pk2, ss1) != -1) return 1;
+    if (kcore_p384_ecdh(sk1, pk2, NULL) != -1 || kcore_p384_ecdh(sk1, pk2, sk1) != -1) return 1;
+    if (touched(ss1, sizeof ss1, 0xA5)) return 1;
+    memset(pk2, 0xA5, sizeof pk2);
+    if (kcore_p384_generate(pk2, NULL) != -1 || kcore_p384_generate(pk2, pk2) != -1) return 1;
+    return touched(pk2, sizeof pk2, 0xA5) || kcore_p384_check_pk(NULL) != -1;
+#else
+    (void)pk2;
+    (void)sk2;
+    (void)ss2;
+    memset(bad, 0, sizeof bad);
+    bad[0] = 0x04;
+    bad[96] = 1;
+    memset(sk2, 1, sizeof sk2);
+    if (kcore_p384_generate(pk1, sk1) != -1 || kcore_p384_check_pk(bad) != -1) return 1;
+    if (kcore_p384_ecdh(sk2, bad, ss1) != -1) return 1;
+    return touched(pk1, sizeof pk1, 0xA5) || touched(sk1, sizeof sk1, 0xA5) || touched(ss1, sizeof ss1, 0xA5);
+#endif
+}
+
+/* ML-KEM key checks for one parameter set: a generated key pair passes; a public key whose first
+ * 12-bit coefficient is 3329 (= q) fails the modulus check; a secret key with one byte of its
+ * stored H(ek) flipped fails the hash check. */
+static int check_mlkem_keys(const struct mlkem_set *m, int (*check_pk)(const uint8_t *),
+                            int (*check_sk)(const uint8_t *)) {
+    uint8_t pk[KCORE_MLKEM1024_PK], sk[KCORE_MLKEM1024_SK];
+    if (m->generate(pk, sk) != 0) return 1;
+    if (check_pk(pk) != 0 || kcore_last_indicator() != -1 || check_sk(sk) != 0) return 1;
+    size_t h_at = m->pk_offset + m->pk; /* dk = dk_pke || ek || H(ek) || z */
+    sk[h_at + 7] = (uint8_t)((unsigned)sk[h_at + 7] ^ 0x01u);
+    if (check_sk(sk) != -1) return 1;
+    sk[h_at + 7] = (uint8_t)((unsigned)sk[h_at + 7] ^ 0x01u);
+    if (check_sk(sk) != 0) return 1;
+    pk[0] = 0x01;
+    pk[1] = (uint8_t)(((unsigned)pk[1] & 0xF0u) | 0x0Du);
+    if (check_pk(pk) != -1) return 1;
+    return check_pk(NULL) != -1 || check_sk(NULL) != -1;
+}
+
+/* Returns NULL when every 0.6.0 contract check passes, else the name of the one that failed. */
+static const char *check_v06(void) {
+    if (check_hash_v06() != 0) return "v06-hash";
+    if (check_p384_v06() != 0) return "v06-p384";
+    if (check_mlkem_keys(&MLKEM1024, kcore_mlkem1024_check_pk, kcore_mlkem1024_check_sk) != 0) return "v06-mlkem1024-check";
+    if (check_mlkem_keys(&MLKEM768, kcore_mlkem768_check_pk, kcore_mlkem768_check_sk) != 0) return "v06-mlkem768-check";
+    /* kcore_lms_verify: NULL with a length, empty key or signature. */
+    uint8_t b[8] = {0};
+    if (kcore_lms_verify(NULL, 56, b, 0, b, 8) != -1 || kcore_lms_verify(b, 8, NULL, 1, b, 8) != -1) return "v06-lms";
+    if (kcore_lms_verify(b, 8, b, 0, NULL, 0) != -1 || kcore_lms_verify(b, 0, b, 0, b, 8) != -1) return "v06-lms";
+    return NULL;
+}
+
 /* kcore_random: refusals leave the output alone, two draws differ, the largest draw works, and
  * after fork() parent and child draw different bytes (kcore keeps no generator state to copy). */
 static int check_random(void) {
@@ -760,6 +1025,14 @@ int main(int argc, char **argv) {
         } else if ((v = vr_field(line, "eseed", &len)) != NULL) {
             const struct mlkem_set *m = pick_set(line);
             if (m == NULL || check_envelope(m, line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "hmac384", &len)) != NULL) {
+            if (check_hmac384(line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "hkdf384", &len)) != NULL) {
+            if (check_hkdf384(line, v, len) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "ecdh384", &len)) != NULL) {
+            if (check_ecdh384(line, v, len) != 0) return fail(id, idlen);
+        } else if ((v = vr_field(line, "lms", &len)) != NULL) {
+            if (check_lms(line, v, len, in, IN_CAP) != 0) return fail(id, idlen);
         } else {
             return fail(id, idlen);
         }
@@ -777,6 +1050,11 @@ int main(int argc, char **argv) {
     const char *v05 = check_v05();
     if (v05 != NULL) {
         printf("SELFTEST FAIL %s\n", v05);
+        return 1;
+    }
+    const char *v06 = check_v06();
+    if (v06 != NULL) {
+        printf("SELFTEST FAIL %s\n", v06);
         return 1;
     }
 #if HOOKS

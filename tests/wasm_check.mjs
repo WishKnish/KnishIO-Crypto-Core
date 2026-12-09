@@ -4,28 +4,34 @@
 //
 // Instantiates the wasm32-wasip1 reactor the way a JS binding does and checks: the module imports
 // exactly one function, wasi_snapshot_preview1.random_get, which this script supplies from
-// crypto.getRandomValues (no other WASI import, no node:wasi); the export set (the twenty-eight
+// crypto.getRandomValues (no other WASI import, no node:wasi); the export set (the forty
 // kcore_* functions plus malloc/free), kcore_abi_version() == 1, kcore_fips_mode() == 0
 // with no indicator and a module description, SHAKE256("") -> 32 bytes
 // against the canonical vector, ML-KEM-1024 and ML-KEM-768 keypair/encaps/decaps round trips, and an
 // ML-DSA-87 keypair/sign/verify round trip; since 0.5.0 kcore_random (two draws differ, refusals),
 // AES-256-GCM and ML-KEM sealed-message round trips with tampered inputs refused (-1, output
-// untouched), and ML-DSA-87 generate/sign_hedged/verify. With the selftest vectors
+// untouched), and ML-DSA-87 generate/sign_hedged/verify; since 0.6.0 SHA-256("abc"), the ML-KEM key
+// checks of generated keys, and P-384 refused (this build has no P-384). With the selftest vectors
 // (tests/gen_vectors.py output) it also runs every canonical.mlkem case (the public key from the
 // case's seed must equal the byte-frozen cross-SDK key), the two frozen SDK envelopes as open known
 // answers, every acvp case (NIST ACVP sample vectors, including ML-DSA-87 keygen, signing and
-// verification, and NIST CAVP AES-256-GCM) and every wycheproof case, with the same expectations as
-// tests/kcore_selftest.c. Prints "WASMCHECK ok" (exit 0) or "WASMCHECK FAIL <step>" (exit 1).
+// verification, and NIST CAVP AES-256-GCM), every wycheproof case (P-384 ECDH cases: -1) and every
+// lms case, with the same expectations as tests/kcore_selftest.c. Prints "WASMCHECK ok" (exit 0)
+// or "WASMCHECK FAIL <step>" (exit 1).
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
 
 const NAMES = [
   'kcore_abi_version', 'kcore_aes256gcm_open', 'kcore_aes256gcm_seal', 'kcore_chains_hex', 'kcore_fips_mode',
-  'kcore_last_indicator', 'kcore_mldsa87_generate', 'kcore_mldsa87_keypair', 'kcore_mldsa87_sign',
-  'kcore_mldsa87_sign_hedged', 'kcore_mldsa87_verify', 'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
+  'kcore_hkdf_sha384', 'kcore_hmac_sha384', 'kcore_last_indicator', 'kcore_lms_verify',
+  'kcore_mldsa87_generate', 'kcore_mldsa87_keypair', 'kcore_mldsa87_sign',
+  'kcore_mldsa87_sign_hedged', 'kcore_mldsa87_verify', 'kcore_mlkem1024_check_pk', 'kcore_mlkem1024_check_sk',
+  'kcore_mlkem1024_decaps', 'kcore_mlkem1024_encaps',
   'kcore_mlkem1024_generate', 'kcore_mlkem1024_keypair', 'kcore_mlkem1024_open', 'kcore_mlkem1024_seal',
+  'kcore_mlkem768_check_pk', 'kcore_mlkem768_check_sk',
   'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_generate', 'kcore_mlkem768_keypair',
-  'kcore_mlkem768_open', 'kcore_mlkem768_seal', 'kcore_module_info', 'kcore_random', 'kcore_shake256',
+  'kcore_mlkem768_open', 'kcore_mlkem768_seal', 'kcore_module_info', 'kcore_p384_check_pk', 'kcore_p384_ecdh',
+  'kcore_p384_generate', 'kcore_random', 'kcore_sha256', 'kcore_sha384', 'kcore_shake256',
   'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
 ]
 // Entry points and key/ciphertext lengths per parameter set; a case without "set" is ML-KEM-1024.
@@ -295,6 +301,49 @@ if (process.argv[3]) {
     ex.free(m)
     ex.free(x)
   }
+  // 0.6.0: Wycheproof HMAC-SHA-384 and HKDF-SHA-384, P-384 ECDH (refused: no P-384 in this build),
+  // and the LMS vectors.
+  for (const c of wy.hmac384) {
+    const [key, keylen] = region(c.hmac384)
+    const [m] = region(c.msg)
+    const tag = alloc(48)
+    if (ex.kcore_hmac_sha384(key, keylen, m, c.msg.length / 2, tag) !== 0) fail(`${c.id} hmac`)
+    const match = c.tag.length === 2 * c.tlen && hexAt(tag, c.tlen) === c.tag
+    if (match !== (c.valid === 1)) fail(`${c.id} tag`)
+    for (const p of [key, m, tag]) ex.free(p)
+  }
+  for (const c of wy.hkdf384) {
+    const [ikm] = region(c.hkdf384)
+    const [salt] = region(c.salt)
+    const [info] = region(c.info)
+    const okm = alloc(c.size)
+    fill(okm, c.size, 0xa5)
+    const rc = ex.kcore_hkdf_sha384(salt, c.salt.length / 2, ikm, c.hkdf384.length / 2, info, c.info.length / 2, okm, c.size)
+    if (c.valid === 0) {
+      if (rc !== -1 || !read(okm, c.size).equals(Buffer.alloc(c.size, 0xa5))) fail(`${c.id} refuse`)
+    } else if (rc !== 0 || hexAt(okm, c.size) !== c.okm) {
+      fail(`${c.id} okm`)
+    }
+    for (const p of [ikm, salt, info, okm]) ex.free(p)
+  }
+  for (const c of wy.ecdh384) {
+    const [skp] = region(c.ecdh384)
+    const [pub] = region(c.pub)
+    const ssp = alloc(48)
+    fill(ssp, 48, 0xa5)
+    if (ex.kcore_p384_check_pk(pub) !== -1 || ex.kcore_p384_ecdh(skp, pub, ssp) !== -1) fail(`${c.id} p384`)
+    if (!read(ssp, 48).equals(Buffer.alloc(48, 0xa5))) fail(`${c.id} untouched`)
+    for (const p of [skp, pub, ssp]) ex.free(p)
+  }
+  if (!doc.lms || doc.lms.length === 0) fail('lms missing')
+  for (const c of doc.lms) {
+    const [lpk, lpklen] = region(c.lms)
+    const [m] = region(c.msg)
+    const [s, slen] = region(c.sig)
+    const ok = ex.kcore_lms_verify(lpk, lpklen, m, c.msg.length / 2, s, slen) === 0
+    if (ok !== (c.valid === 1)) fail(`${c.id} lms`)
+    for (const p of [lpk, m, s]) ex.free(p)
+  }
 }
 
 // 0.5.0 calls on their own: random, sealed messages with tampering and truncation, hedged signing.
@@ -337,6 +386,27 @@ if (process.argv[3]) {
   if (ex.kcore_mldsa87_verify(dpk, msg, msglen, 0, 0, dsig) !== 0) fail('mldsa87 verify hedged')
   ex.free(msg)
   ex.free(aad)
+}
+// 0.6.0 calls on their own: SHA-256("abc"), ML-KEM key checks, P-384 refused.
+{
+  const [abc, abclen] = region('616263')
+  const h = alloc(32)
+  if (ex.kcore_sha256(abc, abclen, h) !== 0) fail('sha256')
+  if (hexAt(h, 32) !== 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') fail('sha256-kat')
+  for (const [name, s] of Object.entries(SETS)) {
+    if (ex[s.generate](pk, sk) !== 0) fail(`generate${name}`)
+    if (ex[`kcore_mlkem${name}_check_pk`](pk) !== 0 || ex[`kcore_mlkem${name}_check_sk`](sk) !== 0) fail(`check${name}`)
+    const b1 = new Uint8Array(ex.memory.buffer, pk, 2)
+    b1[0] = 0x01
+    b1[1] = (b1[1] & 0xf0) | 0x0d
+    if (ex[`kcore_mlkem${name}_check_pk`](pk) !== -1) fail(`check${name} modulus`)
+  }
+  const ppk = alloc(97)
+  const psk = alloc(48)
+  fill(ppk, 97, 0xa5)
+  if (ex.kcore_p384_generate(ppk, psk) !== -1) fail('p384_generate')
+  if (!read(ppk, 97).equals(Buffer.alloc(97, 0xa5))) fail('p384_generate untouched')
+  for (const p of [abc, h, ppk, psk]) ex.free(p)
 }
 for (const p of [out, seed, coins, pk, sk, ct, ss, dss, dseed, drnd, dpk, dsk, dsig]) ex.free(p)
 

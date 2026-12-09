@@ -4,7 +4,9 @@
 // kcore_hpp_test: kcore.hpp against the C library. Round trips (both ML-KEM sets, AES-256-GCM,
 // ML-DSA-87; empty and non-empty associated data; empty and 1 MiB plaintexts), tampering (one bit
 // in the KEM ciphertext, IV, body and tag, the wrong aad, a truncated message), argument errors,
-// randomness and introspection. Prints "HPPTEST ok <n>" (exit 0) or "HPPTEST FAIL <what>" (exit 1).
+// randomness and introspection; since 0.6.0 SHA-2, HMAC/HKDF-SHA-384, the ML-KEM key checks, LMS
+// refusal and P-384 (an agreement, or a refusal in a build without P-384). Prints "HPPTEST ok <n>"
+// (exit 0) or "HPPTEST FAIL <what>" (exit 1).
 #include "kcore.hpp"
 
 #include <cstdio>
@@ -84,7 +86,7 @@ void kem(const std::string &name, generate_fn generate, seal_fn seal, open_fn op
 
 int run() {
     // T6 introspection.
-    expect(kcore::version() == "0.5.0", "version");
+    expect(kcore::version() == "0.6.0", "version");
     expect(kcore::abi_version() == 1, "abi version");
     expect(kcore::fips_mode() == 0, "fips mode");
     (void)kcore::shake256({}, 32);
@@ -166,6 +168,40 @@ int run() {
     const auto enc = kcore::advanced::mlkem_encaps(1024, kk.public_key, kcore::bytes(32, 2));
     expect(kcore::advanced::mlkem_decaps(1024, enc.cipher_text, kk.secret_key) == enc.shared_secret,
            "advanced encaps/decaps");
+
+    // 0.6.0: SHA-2, HMAC, HKDF, ML-KEM key checks, LMS, P-384.
+    const kcore::bytes abc = text("abc");
+    expect(kcore::sha256(abc).size() == 32 && kcore::sha384(abc).size() == 48, "sha2 sizes");
+    expect(kcore::sha384(abc)[0] == 0xcb && kcore::sha256(abc)[0] == 0xba, "sha2 known answers");
+    expect(kcore::hmac_sha384(kcore::bytes(16, 1), abc).size() == 48, "hmac size");
+    expect(kcore::hkdf_sha384(kcore::bytes(16, 1), 42) == kcore::hkdf_sha384(kcore::bytes(16, 1), 42, kcore::bytes(48, 0)),
+           "hkdf default salt");
+    expect_error(kcore::errc::bad_argument, [] { kcore::hkdf_sha384(kcore::bytes(16), 0); }, "hkdf length 0");
+    expect_error(kcore::errc::bad_argument, [] { kcore::hkdf_sha384(kcore::bytes(16), KCORE_HKDF_SHA384_MAX + 1); },
+                 "hkdf length max+1");
+    const kcore::key_pair k1024 = kcore::mlkem1024::generate();
+    const kcore::key_pair k768 = kcore::mlkem768::generate();
+    expect(kcore::mlkem1024::check_public_key(k1024.public_key) && kcore::mlkem1024::check_secret_key(k1024.secret_key),
+           "mlkem1024 key checks");
+    expect(kcore::mlkem768::check_public_key(k768.public_key) && kcore::mlkem768::check_secret_key(k768.secret_key),
+           "mlkem768 key checks");
+    expect(!kcore::mlkem1024::check_public_key(k768.public_key), "mlkem1024 check of a 768 key is false");
+    expect(!kcore::lms::verify(kcore::bytes(56), abc, kcore::bytes(1292)), "lms garbage is false");
+    bool have_p384 = true;
+    kcore::key_pair p1, p2;
+    try {
+        p1 = kcore::p384::generate();
+        p2 = kcore::p384::generate();
+    } catch (const kcore::error &e) {
+        expect(e.code() == kcore::errc::rejected, "p384 absent is rejected");
+        have_p384 = false;
+    }
+    if (have_p384) {
+        expect(kcore::p384::check_public_key(p1.public_key), "p384 check");
+        expect(kcore::p384::ecdh(p1.secret_key, p2.public_key) == kcore::p384::ecdh(p2.secret_key, p1.public_key),
+               "p384 agreement");
+    }
+    expect(!kcore::p384::check_public_key(kcore::bytes(97, 0)), "p384 zero point is false");
 
     std::printf("HPPTEST ok %d\n", checks);
     return 0;

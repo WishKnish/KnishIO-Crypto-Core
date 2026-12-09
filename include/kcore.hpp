@@ -159,6 +159,81 @@ inline bytes shake256(const bytes &data, std::size_t out_len) {
     return out;
 }
 
+/* SHA-256 and SHA-384 of data (since 0.6.0). */
+inline bytes sha256(const bytes &data) {
+    detail::at_most(data, KCORE_AEAD_MAX, "data");
+    bytes out(KCORE_SHA256_LEN);
+    detail::check(kcore_sha256(detail::ptr(data), data.size(), out.data()), "kcore_sha256");
+    return out;
+}
+inline bytes sha384(const bytes &data) {
+    detail::at_most(data, KCORE_AEAD_MAX, "data");
+    bytes out(KCORE_SHA384_LEN);
+    detail::check(kcore_sha384(detail::ptr(data), data.size(), out.data()), "kcore_sha384");
+    return out;
+}
+
+/* HMAC-SHA-384 of message under key (since 0.6.0). */
+inline bytes hmac_sha384(const bytes &key, const bytes &message) {
+    detail::at_most(key, KCORE_AEAD_MAX, "key");
+    detail::at_most(message, KCORE_AEAD_MAX, "message");
+    bytes out(KCORE_SHA384_LEN);
+    detail::check(kcore_hmac_sha384(detail::ptr(key), key.size(), detail::ptr(message), message.size(), out.data()),
+                  "kcore_hmac_sha384");
+    return out;
+}
+
+/* RFC 5869 HKDF-SHA-384: out_len (1..12240) bytes from ikm; an empty salt is 48 zero bytes (since
+ * 0.6.0). */
+inline bytes hkdf_sha384(const bytes &ikm, std::size_t out_len, const bytes &salt = {}, const bytes &info = {}) {
+    if (out_len < 1 || out_len > KCORE_HKDF_SHA384_MAX) detail::bad_argument("out_len must be in 1..12240");
+    detail::at_most(ikm, KCORE_AEAD_MAX, "ikm");
+    detail::at_most(salt, KCORE_AEAD_MAX, "salt");
+    detail::at_most(info, KCORE_AEAD_MAX, "info");
+    bytes out(out_len);
+    const int rc = kcore_hkdf_sha384(detail::ptr(salt), salt.size(), detail::ptr(ikm), ikm.size(), detail::ptr(info),
+                                     info.size(), out.data(), out_len);
+    if (rc != 0) detail::wipe(out);
+    detail::check(rc, "kcore_hkdf_sha384");
+    return out;
+}
+
+/* P-384 ECDH (since 0.6.0): public keys are uncompressed points (97 bytes), secret keys 48-byte
+ * big-endian scalars, the shared secret the 48-byte x-coordinate. Not available in the WebAssembly
+ * and BearSSL builds, where every call throws errc::rejected. */
+namespace p384 {
+inline key_pair generate() {
+    key_pair kp{bytes(KCORE_P384_PK), bytes(KCORE_P384_SK)};
+    const int rc = kcore_p384_generate(kp.public_key.data(), kp.secret_key.data());
+    if (rc != 0) detail::wipe(kp.secret_key);
+    detail::check(rc, "kcore_p384_generate");
+    return kp;
+}
+/* false for a key of the wrong length or one that fails full public-key validation. */
+inline bool check_public_key(const bytes &public_key) {
+    return public_key.size() == KCORE_P384_PK && kcore_p384_check_pk(public_key.data()) == 0;
+}
+inline bytes ecdh(const bytes &secret_key, const bytes &peer_public_key) {
+    detail::need(secret_key, KCORE_P384_SK, "secret_key");
+    detail::need(peer_public_key, KCORE_P384_PK, "peer_public_key");
+    bytes ss(KCORE_P384_SS);
+    const int rc = kcore_p384_ecdh(secret_key.data(), peer_public_key.data(), ss.data());
+    if (rc != 0) detail::wipe(ss);
+    detail::check(rc, "kcore_p384_ecdh");
+    return ss;
+}
+} // namespace p384
+
+/* RFC 8554 single-tree LMS verification (since 0.6.0): false for an invalid signature, an
+ * unsupported parameter set or wrong lengths. */
+namespace lms {
+inline bool verify(const bytes &public_key, const bytes &message, const bytes &signature) {
+    if (public_key.empty() || signature.empty() || message.size() > KCORE_AEAD_MAX) return false;
+    return kcore_lms_verify(public_key.data(), public_key.size(), detail::ptr(message), message.size(),
+                            signature.data(), signature.size()) == 0;
+}
+} // namespace lms
+
 /* ML-KEM-1024 sealed messages: KEM ciphertext || IV || AES-256-GCM ciphertext || tag. */
 namespace mlkem1024 {
 inline key_pair generate() { return detail::generate(detail::kem1024()); }
@@ -167,6 +242,13 @@ inline bytes seal(const bytes &public_key, const bytes &plaintext, const bytes &
 }
 inline bytes open(const bytes &secret_key, const bytes &sealed, const bytes &aad = {}) {
     return detail::open(detail::kem1024(), secret_key, sealed, aad);
+}
+/* FIPS 203 input checks (since 0.6.0): false for a key of the wrong length or one that fails. */
+inline bool check_public_key(const bytes &public_key) {
+    return public_key.size() == KCORE_MLKEM1024_PK && kcore_mlkem1024_check_pk(public_key.data()) == 0;
+}
+inline bool check_secret_key(const bytes &secret_key) {
+    return secret_key.size() == KCORE_MLKEM1024_SK && kcore_mlkem1024_check_sk(secret_key.data()) == 0;
 }
 } // namespace mlkem1024
 
@@ -178,6 +260,12 @@ inline bytes seal(const bytes &public_key, const bytes &plaintext, const bytes &
 }
 inline bytes open(const bytes &secret_key, const bytes &sealed, const bytes &aad = {}) {
     return detail::open(detail::kem768(), secret_key, sealed, aad);
+}
+inline bool check_public_key(const bytes &public_key) {
+    return public_key.size() == KCORE_MLKEM768_PK && kcore_mlkem768_check_pk(public_key.data()) == 0;
+}
+inline bool check_secret_key(const bytes &secret_key) {
+    return secret_key.size() == KCORE_MLKEM768_SK && kcore_mlkem768_check_sk(secret_key.data()) == 0;
 }
 } // namespace mlkem768
 

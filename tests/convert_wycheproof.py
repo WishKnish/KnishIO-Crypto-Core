@@ -3,7 +3,7 @@
 # Copyright (C) 2026 WishKnish Corp.
 """Converts the Project Wycheproof files kcore tests against into tests/fixtures/wycheproof-kcore.json.
 
-usage: convert_wycheproof.py [<dir with the four files>]   (default: download them at COMMIT)
+usage: convert_wycheproof.py [<dir with the seven files>]   (default: download them at COMMIT)
 
 Sources: C2SP/wycheproof testvectors_v1 at COMMIT; the sha256 of every file is pinned below and
 recorded in the output. Selection (kcore's fixed parameters and fixed-size C API):
@@ -14,6 +14,15 @@ recorded in the output. Selection (kcore's fixed parameters and fixed-size C API
                              which kcore's fixed-size API cannot express, and are counted as skipped).
   mldsa_87_verify_test.json  every case; wrong-size keys or signatures and 256-byte contexts must be
                              refused, which kcore_selftest checks.
+  hmac_sha384_test.json      (since 0.6.0) groups with keySize > 0, every case: the first tagSize/8
+                             bytes of the 48-byte HMAC must equal tag exactly when the case is valid.
+  hkdf_sha384_test.json      (since 0.6.0) every case; size > 12240 (more than 255 blocks) must be
+                             refused.
+  ecdh_secp384r1_ecpoint_test.json  (since 0.6.0) cases whose public key is a 97-byte uncompressed
+                             point (194 hex characters starting 04), the private key padded or
+                             stripped of leading zero bytes to 48. Other encodings and "acceptable"
+                             results are counted as skipped; kcore's API takes uncompressed points
+                             only, so a valid case it cannot express is skipped, not a failure.
 """
 import hashlib
 import json
@@ -28,6 +37,9 @@ FILES = {
     "mlkem_768_test.json": "c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90",
     "mlkem_1024_test.json": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a",
     "mldsa_87_verify_test.json": "54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14",
+    "hmac_sha384_test.json": "28b9776e979dd755d852ca471043ea6cedce8b15f7a28abdf6ea9efd982b43c0",
+    "hkdf_sha384_test.json": "69ff6ea3657bb9c1b8cdffbbb4e7832353d08fd15c0d9997b03f7a6b180e3678",
+    "ecdh_secp384r1_ecpoint_test.json": "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3",
 }
 MLKEM = {"mlkem_768_test.json": (768, 1184, 1088), "mlkem_1024_test.json": (1024, 1568, 1568)}
 
@@ -50,7 +62,8 @@ def main():
     out = {"description": "Project Wycheproof vectors selected for kcore by tests/convert_wycheproof.py",
            "source": {"repository": "https://github.com/C2SP/wycheproof", "commit": COMMIT,
                       "files": dict(sorted(FILES.items()))},
-           "aesgcm": [], "mlkem": [], "mldsa87_verify": [], "skipped": {}}
+           "aesgcm": [], "mlkem": [], "mldsa87_verify": [], "hmac_sha384": [], "hkdf_sha384": [], "ecdh_p384": [],
+           "skipped": {}, "skip_reasons": {}}
 
     doc = load(src, "aes_gcm_test.json")
     skipped = 0
@@ -86,11 +99,43 @@ def main():
             out["mldsa87_verify"].append({"tcId": t["tcId"], "pk": g["publicKey"], "msg": t["msg"],
                                           "ctx": t.get("ctx", ""), "sig": t["sig"], "result": t["result"]})
 
+    doc = load(src, "hmac_sha384_test.json")
+    for g in doc["testGroups"]:
+        if g["keySize"] <= 0:
+            continue
+        for t in g["tests"]:
+            out["hmac_sha384"].append({"tcId": t["tcId"], "key": t["key"], "msg": t["msg"], "tag": t["tag"],
+                                       "tagSize": g["tagSize"], "result": t["result"]})
+
+    doc = load(src, "hkdf_sha384_test.json")
+    for g in doc["testGroups"]:
+        for t in g["tests"]:
+            if (t["size"] > 12240) != (t["result"] == "invalid"):
+                sys.exit("FAIL hkdf_sha384_test.json tcId %d: an invalid case other than size > 12240" % t["tcId"])
+            out["hkdf_sha384"].append({"tcId": t["tcId"], "ikm": t["ikm"], "salt": t["salt"], "info": t["info"],
+                                       "size": t["size"], "okm": t["okm"], "result": t["result"]})
+
+    name = "ecdh_secp384r1_ecpoint_test.json"
+    doc = load(src, name)
+    skipped = 0
+    for g in doc["testGroups"]:
+        for t in g["tests"]:
+            pub = t["public"]
+            if len(pub) != 194 or not pub.startswith("04") or t["result"] == "acceptable":
+                skipped += 1
+                continue
+            priv = int(t["private"], 16) if t["private"] else 0
+            out["ecdh_p384"].append({"tcId": t["tcId"], "public": pub, "private": priv.to_bytes(48, "big").hex(),
+                                     "shared": t["shared"], "result": t["result"]})
+    out["skipped"][name] = skipped
+    out["skip_reasons"][name] = "compressed or non-97-byte point, or an acceptable result"
+
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "wycheproof-kcore.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(out, indent=1) + "\n")
-    print("wycheproof-kcore: aesgcm=%d mlkem=%d mldsa87_verify=%d skipped=%s" % (
-        len(out["aesgcm"]), len(out["mlkem"]), len(out["mldsa87_verify"]), out["skipped"]))
+    print("wycheproof-kcore: aesgcm=%d mlkem=%d mldsa87_verify=%d hmac_sha384=%d hkdf_sha384=%d ecdh_p384=%d "
+          "skipped=%s" % (len(out["aesgcm"]), len(out["mlkem"]), len(out["mldsa87_verify"]), len(out["hmac_sha384"]),
+                          len(out["hkdf_sha384"]), len(out["ecdh_p384"]), out["skipped"]))
     return 0
 
 

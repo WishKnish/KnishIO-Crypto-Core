@@ -4,12 +4,15 @@
  * kcore_loadtest <shared-library-path>
  *
  * Loads libkcore dynamically the way every FFI binding does (dlopen / LoadLibraryA), resolves the
- * twenty-eight exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
+ * forty exported kcore_* symbols, requires kcore_abi_version() == 1 and runs known answers:
  * SHAKE256("") -> 32 bytes (canonical vector empty_string_32_bytes), ML-KEM-1024 and ML-KEM-768
  * keypair/encaps/decaps round trips, the 16- and 64-chain WOTS+ addresses of one key, and an
  * ML-DSA-87 keypair/sign/verify round trip (and rejection of a changed message). Since 0.5.0 also
  * random bytes, an AES-256-GCM and an ML-KEM-1024/768 generate/seal/open round trip, and an ML-DSA-87
- * generate/sign_hedged/verify round trip, each with a tampered input refused. It also checks the
+ * generate/sign_hedged/verify round trip, each with a tampered input refused. Since 0.6.0 SHA-256 and
+ * SHA-384 of "abc", an HMAC-SHA-384 and HKDF-SHA-384 call, the ML-KEM key checks of a generated key
+ * pair, an LMS refusal, and a P-384 ECDH agreement where the build has P-384 (kcore_p384_generate
+ * returns 0) or three refusals where it has not. It also checks the
  * introspection calls: kcore_fips_mode() is 0, 1 or 2, kcore_module_info() writes a non-empty
  * string, and the default build (mode 0) reports no indicator. Prints the mode and module, then
  * "LOADTEST ok" or "LOADTEST FAIL <step>".
@@ -45,6 +48,12 @@ typedef int (*random_fn)(uint8_t *, size_t);
 typedef int (*generate_fn)(uint8_t *, uint8_t *);
 typedef int (*aead_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *);
 typedef int (*hedged_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *);
+typedef int (*hash_fn)(const uint8_t *, size_t, uint8_t *);
+typedef int (*hmac_fn)(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *);
+typedef int (*hkdf_fn)(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);
+typedef int (*check_fn)(const uint8_t *);
+typedef int (*ecdh_fn)(const uint8_t *, const uint8_t *, uint8_t *);
+typedef int (*lms_fn)(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 
 static int fail(const char *step) {
     printf("LOADTEST FAIL %s\n", step);
@@ -92,6 +101,47 @@ static int v05_roundtrips(void *const *s) {
     return 0;
 }
 
+static int hex_is(const uint8_t *p, size_t n, const char *want) {
+    char hex[2 * 48 + 1];
+    for (size_t i = 0; i < n; i++) snprintf(hex + 2 * i, 3, "%02x", p[i]);
+    return memcmp(hex, want, 2 * n) == 0;
+}
+
+/* 0.6.0 calls, in the order of names[28..39] in main; mlkem1024_generate and mlkem768_generate
+ * (names[20], names[21]) make the keys for the ML-KEM checks. */
+static int v06_calls(void *const *s, void *gen1024, void *gen768) {
+    static const uint8_t abc[3] = {'a', 'b', 'c'};
+    static uint8_t pk[1568], sk[3168], ppk[2][97], psk[2][48], ss[2][48], out[48], okm[42];
+    if (((hash_fn)s[0])(abc, sizeof abc, out) != 0 ||
+        !hex_is(out, 32, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) {
+        return fail("sha256");
+    }
+    if (((hash_fn)s[1])(abc, sizeof abc, out) != 0 ||
+        !hex_is(out, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")) {
+        return fail("sha384");
+    }
+    static const uint8_t key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    if (((hmac_fn)s[2])(key, sizeof key, abc, sizeof abc, out) != 0) return fail("hmac_sha384");
+    if (((hkdf_fn)s[3])(NULL, 0, key, sizeof key, abc, sizeof abc, okm, sizeof okm) != 0) return fail("hkdf_sha384");
+    if (((generate_fn)gen1024)(pk, sk) != 0 || ((check_fn)s[7])(pk) != 0 || ((check_fn)s[8])(sk) != 0) {
+        return fail("mlkem1024_check");
+    }
+    if (((generate_fn)gen768)(pk, sk) != 0 || ((check_fn)s[9])(pk) != 0 || ((check_fn)s[10])(sk) != 0) {
+        return fail("mlkem768_check");
+    }
+    if (((lms_fn)s[11])(pk, 56, abc, sizeof abc, sk, 1300) != -1) return fail("lms_verify");
+    if (((generate_fn)s[4])(ppk[0], psk[0]) != 0) { /* no P-384 in this build: every call refuses */
+        if (((check_fn)s[5])(ppk[0]) != -1 || ((ecdh_fn)s[6])(psk[0], ppk[0], ss[0]) != -1) return fail("p384-absent");
+        return 0;
+    }
+    if (((generate_fn)s[4])(ppk[1], psk[1]) != 0 || ((check_fn)s[5])(ppk[0]) != 0) return fail("p384_generate");
+    if (((ecdh_fn)s[6])(psk[0], ppk[1], ss[0]) != 0 || ((ecdh_fn)s[6])(psk[1], ppk[0], ss[1]) != 0 ||
+        memcmp(ss[0], ss[1], sizeof ss[0]) != 0) {
+        return fail("p384_ecdh");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     static const char *names[] = {"kcore_shake256",          "kcore_chains_hex",       "kcore_wots_address",
                                   "kcore_mlkem1024_keypair", "kcore_mlkem1024_encaps", "kcore_mlkem1024_decaps",
@@ -102,7 +152,11 @@ int main(int argc, char **argv) {
                                   "kcore_aes256gcm_seal",    "kcore_aes256gcm_open",   "kcore_mlkem1024_generate",
                                   "kcore_mlkem768_generate", "kcore_mlkem1024_seal",   "kcore_mlkem1024_open",
                                   "kcore_mlkem768_seal",     "kcore_mlkem768_open",    "kcore_mldsa87_generate",
-                                  "kcore_mldsa87_sign_hedged"};
+                                  "kcore_mldsa87_sign_hedged", "kcore_sha256",            "kcore_sha384",
+                                  "kcore_hmac_sha384",       "kcore_hkdf_sha384",      "kcore_p384_generate",
+                                  "kcore_p384_check_pk",     "kcore_p384_ecdh",        "kcore_mlkem1024_check_pk",
+                                  "kcore_mlkem1024_check_sk", "kcore_mlkem768_check_pk", "kcore_mlkem768_check_sk",
+                                  "kcore_lms_verify"};
     enum { NSYM = sizeof names / sizeof names[0] };
     static const char expect[] = "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f";
     void *sym[NSYM];
@@ -143,6 +197,7 @@ int main(int argc, char **argv) {
     if (memcmp(addr1, addr2, sizeof addr1) == 0) return fail("address_v2-distinct");
     if (mldsa_roundtrip(sym[11], sym[12], sym[13]) != 0) return 1;
     if (v05_roundtrips(sym + 17) != 0) return 1;
+    if (v06_calls(sym + 28, sym[20], sym[21]) != 0) return 1;
     if (mode == 0 && ((abi_fn)sym[15])() != -1) return fail("last_indicator");
     printf("LOADTEST ok\n");
     return 0;

@@ -35,6 +35,11 @@ int kcmlk1024_dec(uint8_t ss[32], const uint8_t ct[1568], const uint8_t sk[3168]
 int kcmlk768_keypair_derand(uint8_t pk[1184], uint8_t sk[2400], const uint8_t coins[64]);
 int kcmlk768_enc_derand(uint8_t ct[1088], uint8_t ss[32], const uint8_t pk[1184], const uint8_t coins[32]);
 int kcmlk768_dec(uint8_t ss[32], const uint8_t ct[1088], const uint8_t sk[2400]);
+/* mlkem_native.h:380-385, 407-412: the FIPS 203 section 7.2 modulus check and 7.3 hash check. */
+int kcmlk1024_check_pk(const uint8_t pk[1568]);
+int kcmlk1024_check_sk(const uint8_t sk[3168]);
+int kcmlk768_check_pk(const uint8_t pk[1184]);
+int kcmlk768_check_sk(const uint8_t sk[2400]);
 
 /* mldsa_native.h (v2.1.0) API with the kcmld namespace, ML-DSA-87, no context parameter. */
 int kcmld_keypair_internal(uint8_t pk[2592], uint8_t sk[4896], const uint8_t seed[32]);
@@ -184,6 +189,16 @@ int kb_mlkem_encaps(int k, const uint8_t *pk, const uint8_t coins[32], uint8_t *
 
 int kb_mlkem_decaps(int k, const uint8_t *ct, const uint8_t *sk, uint8_t ss[32]) {
     int rc = k == KB_MLKEM1024 ? kcmlk1024_dec(ss, ct, sk) : kcmlk768_dec(ss, ct, sk);
+    return rc == 0 ? 0 : -1;
+}
+
+int kb_mlkem_check_pk(int k, const uint8_t *pk) {
+    int rc = k == KB_MLKEM1024 ? kcmlk1024_check_pk(pk) : kcmlk768_check_pk(pk);
+    return rc == 0 ? 0 : -1;
+}
+
+int kb_mlkem_check_sk(int k, const uint8_t *sk) {
+    int rc = k == KB_MLKEM1024 ? kcmlk1024_check_sk(sk) : kcmlk768_check_sk(sk);
     return rc == 0 ? 0 : -1;
 }
 

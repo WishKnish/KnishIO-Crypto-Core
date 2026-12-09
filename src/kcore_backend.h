@@ -9,7 +9,10 @@
  * backend only computes: src/backend_native.c on mlkem-native and mldsa-native (the default build)
  * with src/kcore_random.c for randomness and src/aes_gcm_openssl.c (OpenSSL libcrypto, native
  * targets) or src/aes_gcm_bearssl.c (BearSSL, WebAssembly) for AES-256-GCM, or src/backend_ossl.c
- * on the OpenSSL FIPS Provider (KCORE_BACKEND=openssl-fips, libkcore-fips).
+ * on the OpenSSL FIPS Provider (KCORE_BACKEND=openssl-fips, libkcore-fips). Since 0.6.0 SHA-2,
+ * HMAC, HKDF and P-384 come from src/backend_native_evp.c (OpenSSL libcrypto) or
+ * src/backend_native_bearssl_extra.c (BearSSL; no P-384) in the default build, through
+ * src/evp_extra.c in both OpenSSL builds; src/lms_verify.c is built in every variant.
  *
  * Every kb_* function except the introspection functions at the end returns 0 on success and
  * -1 on failure, and is only called with arguments the API layer has already checked: non-NULL
@@ -76,6 +79,32 @@ int kb_aes256gcm_open(const uint8_t key[32], const uint8_t *aad, size_t aadlen, 
                       uint8_t *pt);
 /* The AES-256-GCM implementation of the default build is named in kb_module_info through the
  * compile definition KCORE_AES_INFO (set by CMake and scripts/build-dist.sh). */
+
+/* Since 0.6.0. SHA-256 / SHA-384 of in. */
+int kb_sha256(const uint8_t *in, size_t inlen, uint8_t out[32]);
+int kb_sha384(const uint8_t *in, size_t inlen, uint8_t out[48]);
+/* HMAC-SHA-384 (key and msg may be empty, pointing at a zero byte). */
+int kb_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen, uint8_t out[48]);
+/* RFC 5869 HKDF-SHA-384; salt is never empty here (the API layer passes 48 zero bytes for none);
+ * outlen 1..12240. */
+int kb_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info,
+                   size_t infolen, uint8_t *out, size_t outlen);
+/* P-384: pk is 0x04 || X || Y (97 bytes), sk the 48-byte big-endian scalar, ss the x-coordinate. */
+int kb_p384_generate(uint8_t pk[97], uint8_t sk[48]);
+int kb_p384_check_pk(const uint8_t pk[97]);
+int kb_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48]);
+/* FIPS 203 section 7.2 (pk) and 7.3 (sk) input checks for parameter set k. */
+int kb_mlkem_check_pk(int k, const uint8_t *pk);
+int kb_mlkem_check_sk(int k, const uint8_t *sk);
+/* Marks the current kcore call as not approved (indicator 0) in the FIPS build; a no-op otherwise.
+ * kcore_lms_verify calls it: the LMS logic runs outside the module. */
+void kb_note_unapproved(void);
+
+/* src/lms_verify.c (portable, every build): 0 when sig is a valid single-tree RFC 8554 LMS signature
+ * of msg under pk (lengths exact for the parameter sets in docs/API-SPEC.md section 10), else -1.
+ * Hashes only through kb_sha256. msg is never NULL (an empty one points at a zero byte). */
+int kl_lms_verify(const uint8_t *pk, size_t pklen, const uint8_t *msg, size_t msglen, const uint8_t *sig,
+                  size_t siglen);
 
 /* kcore_fips_mode and kcore_last_indicator (include/kcore.h), and the NUL-terminated module
  * description kcore_module_info copies out (shorter than KCORE_MODULE_INFO_MAX). Every kcore call

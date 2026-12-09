@@ -26,3 +26,15 @@ _kcore_mlkem768_seal
 _kcore_mlkem768_open
 _kcore_mldsa87_generate
 _kcore_mldsa87_sign_hedged
+_kcore_sha256
+_kcore_sha384
+_kcore_hmac_sha384
+_kcore_hkdf_sha384
+_kcore_p384_generate
+_kcore_p384_check_pk
+_kcore_p384_ecdh
+_kcore_mlkem1024_check_pk
+_kcore_mlkem1024_check_sk
+_kcore_mlkem768_check_pk
+_kcore_mlkem768_check_sk
+_kcore_lms_verify

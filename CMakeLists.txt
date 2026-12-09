@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(KnishIO-Crypto-Core
-    VERSION 0.5.0
+    VERSION 0.6.0
     DESCRIPTION "KnishIO shared crypto core: SHAKE256, WOTS+ chains, ML-KEM-1024/768, ML-DSA-87"
     LANGUAGES C)
 
@@ -84,6 +84,7 @@ endif()
 # --- AES-256-GCM -------------------------------------------------------------------------------
 # openssl = OpenSSL 3.5 libcrypto (native targets, cmake/KcoreOpenSSL.cmake); bearssl = the vendored
 # BearSSL subset (external/bearssl/PIN), forced for WebAssembly and selectable on a host for testing.
+# The same library provides the 0.6.0 SHA-2, HMAC and HKDF (and, with OpenSSL only, P-384).
 set(KCORE_AES_BACKEND openssl CACHE STRING "openssl or bearssl")
 set_property(CACHE KCORE_AES_BACKEND PROPERTY STRINGS openssl bearssl)
 if(CMAKE_SYSTEM_NAME STREQUAL "WASI" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
@@ -92,20 +93,23 @@ endif()
 set(KCORE_BEARSSL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/bearssl)
 if(KCORE_AES_BACKEND STREQUAL "openssl")
     include(cmake/KcoreOpenSSL.cmake)
-    set(KCORE_AES_SOURCES src/aes_gcm_openssl.c)
+    set(KCORE_AES_SOURCES src/aes_gcm_openssl.c src/evp_extra.c src/backend_native_evp.c)
     set(KCORE_AES_INFO "OpenSSL ${KCORE_OPENSSL_VERSION} libcrypto (default provider)")
 elseif(KCORE_AES_BACKEND STREQUAL "bearssl")
     message(STATUS "kcore AES-256-GCM: BearSSL (aes_ct, ghash_ctmul32)")
-    set(KCORE_AES_SOURCES src/aes_gcm_bearssl.c
+    set(KCORE_AES_SOURCES src/aes_gcm_bearssl.c src/backend_native_bearssl_extra.c
         external/bearssl/src/symcipher/aes_ct.c external/bearssl/src/symcipher/aes_ct_enc.c
-        external/bearssl/src/symcipher/aes_ct_ctr.c external/bearssl/src/hash/ghash_ctmul32.c)
+        external/bearssl/src/symcipher/aes_ct_ctr.c external/bearssl/src/hash/ghash_ctmul32.c
+        external/bearssl/src/hash/sha2small.c external/bearssl/src/hash/sha2big.c external/bearssl/src/mac/hmac.c
+        external/bearssl/src/codec/dec32be.c external/bearssl/src/codec/enc32be.c
+        external/bearssl/src/codec/dec64be.c external/bearssl/src/codec/enc64be.c)
     set(KCORE_AES_INFO "BearSSL 7bea48e5 (aes_ct, ghash_ctmul32)")
 else()
     message(FATAL_ERROR "KCORE_AES_BACKEND must be openssl or bearssl, not '${KCORE_AES_BACKEND}'")
 endif()
 
 set(KCORE_SOURCES src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c
-    src/kcore_random.c ${KCORE_AES_SOURCES} ${KCORE_ASM_SOURCES})
+    src/kcore_random.c src/lms_verify.c ${KCORE_AES_SOURCES} ${KCORE_ASM_SOURCES})
 
 # kcore_configure(<target> [<exports file>]): the optional file lists the symbols a prelinked static
 # archive keeps global (default scripts/exports.txt; the test-hooks archive adds kcore_test_inject).
@@ -234,19 +238,29 @@ if(KCORE_BUILD_TESTS)
     set(KCORE_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cross-platform-test-vectors.json)
     set(KCORE_ACVP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/acvp-kcore-vectors.json)
     set(KCORE_WYCHEPROOF_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wycheproof-kcore.json)
+    set(KCORE_LMS_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lms-kcore-vectors.json)
     add_custom_command(
         OUTPUT ${KCORE_VECTORS}
         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py
-                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${CMAKE_BINARY_DIR}/vectors
+                ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE} ${KCORE_WYCHEPROOF_FIXTURE} ${KCORE_LMS_FIXTURE}
+                ${CMAKE_BINARY_DIR}/vectors
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_vectors.py ${KCORE_FIXTURE} ${KCORE_ACVP_FIXTURE}
-                ${KCORE_WYCHEPROOF_FIXTURE}
+                ${KCORE_WYCHEPROOF_FIXTURE} ${KCORE_LMS_FIXTURE}
         COMMENT "Generating kcore selftest vectors"
         VERBATIM)
     add_custom_target(kcore_vectors ALL DEPENDS ${KCORE_VECTORS})
 
+    # P-384 exists only where OpenSSL provides it; the BearSSL build's selftest expects -1.
+    if(KCORE_AES_BACKEND STREQUAL "openssl")
+        set(KCORE_TEST_P384 KCORE_HAVE_P384=1)
+    else()
+        set(KCORE_TEST_P384 "")
+    endif()
+
     add_executable(kcore_selftest tests/kcore_selftest.c)
     target_link_libraries(kcore_selftest PRIVATE kcore-static)
     target_include_directories(kcore_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(kcore_selftest PRIVATE ${KCORE_TEST_P384})
 
     # Test-hooks build (docs/API-SPEC.md section 8.8): the same sources with KCORE_TEST_HOOKS=1, so
     # the selftest can inject seeds, coins, rnd and IVs into the 0.5.0 calls and pin their outputs.
@@ -257,7 +271,7 @@ if(KCORE_BUILD_TESTS)
     kcore_configure(kcore-testhooks ${CMAKE_BINARY_DIR}/exports-testhooks.txt)
     target_compile_definitions(kcore-testhooks PRIVATE KCORE_TEST_HOOKS=1 PUBLIC KCORE_STATIC)
     add_executable(kcore_selftest_hooks tests/kcore_selftest.c)
-    target_compile_definitions(kcore_selftest_hooks PRIVATE KCORE_TEST_HOOKS=1)
+    target_compile_definitions(kcore_selftest_hooks PRIVATE KCORE_TEST_HOOKS=1 ${KCORE_TEST_P384})
     target_link_libraries(kcore_selftest_hooks PRIVATE kcore-testhooks)
     target_include_directories(kcore_selftest_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
@@ -273,6 +287,7 @@ if(KCORE_BUILD_TESTS)
         kcore_configure(kcore-noavx2)
         target_compile_definitions(kcore-noavx2 PRIVATE KCORE_FORCE_NO_AVX2 PUBLIC KCORE_STATIC)
         add_executable(kcore_selftest_noavx2 tests/kcore_selftest.c)
+        target_compile_definitions(kcore_selftest_noavx2 PRIVATE ${KCORE_TEST_P384})
         target_link_libraries(kcore_selftest_noavx2 PRIVATE kcore-noavx2)
         target_include_directories(kcore_selftest_noavx2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         add_test(NAME selftest_noavx2 COMMAND kcore_selftest_noavx2 ${KCORE_VECTORS})
@@ -334,11 +349,11 @@ endif()
 # Read-only (no --fix). Run: cmake --build build --target lint
 find_program(CLANG_TIDY_EXE NAMES clang-tidy HINTS /opt/homebrew/opt/llvm/bin)
 if(CLANG_TIDY_EXE)
-    set(KCORE_LINT_SOURCES src/kcore.c src/backend_native.c src/kcore_random.c)
+    set(KCORE_LINT_SOURCES src/kcore.c src/backend_native.c src/kcore_random.c src/lms_verify.c)
     if(KCORE_AES_BACKEND STREQUAL "openssl")
-        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_openssl.c)
+        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_openssl.c src/evp_extra.c src/backend_native_evp.c)
     else()
-        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_bearssl.c)
+        list(APPEND KCORE_LINT_SOURCES src/aes_gcm_bearssl.c src/backend_native_bearssl_extra.c)
     endif()
     if(KCORE_BUILD_TESTS)
         list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c tests/kcore_cli.c examples/quickstart.c)

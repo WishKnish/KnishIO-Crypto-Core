@@ -10,6 +10,44 @@ per-target packages and the source tarball.
 Conventions for tags, commits, and these entries: `docs/SDK-RELEASE-CONVENTIONS.md`
 in the KnishIOClientSDK monorepo.
 
+## [0.6.0] — Unreleased
+
+### Added
+
+- Twelve functions (ELF version node `KCORE_1.5`; `KCORE_ABI_VERSION` stays 1; 40 exports in total;
+  contract in `docs/API-SPEC.md` section 10):
+  - `kcore_sha256`, `kcore_sha384`;
+  - `kcore_hmac_sha384`, `kcore_hkdf_sha384` (RFC 5869; an empty salt is 48 zero bytes; `info` up
+    to `KCORE_HKDF_SHA384_INFO_MAX` = 32,768 bytes in every build; up to 12,240 output bytes). In
+    `libkcore-fips` the module refuses keys shorter than 112 bits (14 bytes), so both return -1
+    there;
+  - `kcore_p384_generate`, `kcore_p384_check_pk` (full public-key validation, NIST SP 800-56A
+    Rev. 3 section 5.6.2.3.3), `kcore_p384_ecdh` (the shared secret is the 48-byte x-coordinate);
+    not available in the WebAssembly and BearSSL builds, where they return -1;
+  - `kcore_mlkem1024_check_pk`, `kcore_mlkem1024_check_sk`, `kcore_mlkem768_check_pk`,
+    `kcore_mlkem768_check_sk` (the FIPS 203 section 7.2 modulus check and 7.3 hash check);
+  - `kcore_lms_verify`: RFC 8554 single-tree LMS verification for the SHA-256 and SHA-256/192
+    parameter sets (no HSS, no signing). In `libkcore-fips` a verified signature reports
+    indicator 0: the LMS logic runs outside the module, which performs only its SHA-256 calls.
+- `include/kcore.hpp`: `kcore::sha256`, `kcore::sha384`, `kcore::hmac_sha384`, `kcore::hkdf_sha384`,
+  `kcore::p384::generate/check_public_key/ecdh`, `kcore::lms::verify`, and
+  `check_public_key`/`check_secret_key` in `kcore::mlkem1024` and `kcore::mlkem768`.
+- Tests: Project Wycheproof `hmac_sha384_test.json`, `hkdf_sha384_test.json` and
+  `ecdh_secp384r1_ecpoint_test.json` (added to `tests/convert_wycheproof.py`); the NIST ACVP
+  LMS sigVer sample and RFC 8554 Appendix F test cases 1 and 2, split into single trees, with
+  tampered signatures, messages and `q` (`tests/convert_lms_vectors.py`,
+  `tests/fixtures/lms-kcore-vectors.json`); SHA-2 and HMAC known answers, P-384 agreement and
+  refused points, and the ML-KEM key checks on corrupted keys in the selftest.
+
+### Changed
+
+- The default build's libcrypto (`scripts/build-openssl-default.sh`) keeps elliptic-curve code
+  (`no-ec` removed; X25519/X448 and SM2 stay out), so the native packages provide P-384.
+  `kcore_p384_generate` draws its key from that libcrypto's default-provider DRBG.
+- The WebAssembly package additionally compiles BearSSL's `sha2small`, `sha2big`, `hmac` and four
+  codec files (pinned in `external/bearssl/PIN`).
+- `tests/gen_vectors.py` takes the LMS fixture as a fourth input.
+
 ## [0.5.0] — 2026-12-08
 
 ### Added
@@ -186,6 +224,7 @@ Not released on its own: 0.4.0 was never tagged, and these changes ship in 0.5.0
 - CI on real runners (Linux x64/arm64, macOS arm64/x86_64, Windows x64) and a tag-triggered
   GitHub Release workflow.
 
+[0.6.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.5.0...HEAD
 [0.5.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/compare/0.2.1...0.5.0
 [0.4.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/2b9b0bc
 [0.3.0]: https://github.com/WishKnish/KnishIO-Crypto-Core/commit/d652862

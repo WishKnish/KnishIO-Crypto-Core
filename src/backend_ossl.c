@@ -35,10 +35,18 @@
  *
  * kcore_last_indicator() is the AND of the fips-indicator of every module operation in the calling
  * thread's last kcore call, or -1 if one could not be read.
+ *
+ * Since 0.6.0 SHA-256/384, HMAC-SHA-384, HKDF-SHA-384 and P-384 run through src/evp_extra.c on the
+ * module's context with "provider=fips" and report the operation's indicator. The ML-KEM key checks
+ * are a key import (the module runs the FIPS 203 input checks on import), which has no operation
+ * indicator: they report -1. kcore_lms_verify reports 0: the LMS logic (src/lms_verify.c) runs
+ * outside the module, which performs only its SHA-256 calls. Measured values: docs/API-SPEC.md
+ * section 10.
  */
 #define _GNU_SOURCE /* secure_getenv */
 #include "kcore.h"
 #include "kcore_backend.h"
+#include "evp_extra.h"
 
 #include <limits.h>
 #include <openssl/core_names.h>
@@ -465,3 +473,80 @@ int kb_aes256gcm_open(const uint8_t key[32], const uint8_t *aad, size_t aadlen, 
     if (rc != 0) ERR_clear_error();
     return rc;
 }
+
+/* --- 0.6.0 ------------------------------------------------------------------------------------- */
+
+int kb_sha256(const uint8_t *in, size_t inlen, uint8_t out[32]) {
+    int ind = -1;
+    if (!ready() || ke_sha(g_ctx, KCORE_PROPQ, "SHA2-256", in, inlen, out, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+int kb_sha384(const uint8_t *in, size_t inlen, uint8_t out[48]) {
+    int ind = -1;
+    if (!ready() || ke_sha(g_ctx, KCORE_PROPQ, "SHA2-384", in, inlen, out, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+int kb_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen, uint8_t out[48]) {
+    int ind = -1;
+    if (!ready() || ke_hmac_sha384(g_ctx, KCORE_PROPQ, key, keylen, msg, msglen, out, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+int kb_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info,
+                   size_t infolen, uint8_t *out, size_t outlen) {
+    int ind = -1;
+    if (!ready() ||
+        ke_hkdf_sha384(g_ctx, KCORE_PROPQ, salt, saltlen, ikm, ikmlen, info, infolen, out, outlen, &ind) != 0) {
+        return -1;
+    }
+    note(ind);
+    return 0;
+}
+
+int kb_p384_generate(uint8_t pk[97], uint8_t sk[48]) {
+    int ind = -1;
+    if (!ready() || ke_p384_generate(g_ctx, KCORE_PROPQ, pk, sk, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+int kb_p384_check_pk(const uint8_t pk[97]) {
+    int ind = -1;
+    if (!ready() || ke_p384_check_pk(g_ctx, KCORE_PROPQ, pk, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+int kb_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48]) {
+    int ind = -1;
+    if (!ready() || ke_p384_ecdh(g_ctx, KCORE_PROPQ, sk, peer_pk, ss, &ind) != 0) return -1;
+    note(ind);
+    return 0;
+}
+
+/* A bare import: the module checks the key (FIPS 203 sections 7.2 and 7.3) but reports no
+ * operation indicator. */
+static int mlkem_check(int k, int selection, const char *param, const uint8_t *v, size_t n) {
+    if (!ready()) return -1;
+    EVP_PKEY *key = import_key(mlkem_name(k), selection, param, v, n);
+    int rc = key != NULL ? 0 : -1;
+    EVP_PKEY_free(key);
+    if (rc != 0) ERR_clear_error();
+    note(-1);
+    return rc;
+}
+
+int kb_mlkem_check_pk(int k, const uint8_t *pk) {
+    return mlkem_check(k, EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pk, mlkem_pk(k));
+}
+
+int kb_mlkem_check_sk(int k, const uint8_t *sk) {
+    return mlkem_check(k, EVP_PKEY_KEYPAIR, OSSL_PKEY_PARAM_PRIV_KEY, sk, mlkem_sk(k));
+}
+
+void kb_note_unapproved(void) { note(0); }

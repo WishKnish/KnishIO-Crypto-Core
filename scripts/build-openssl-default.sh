@@ -6,9 +6,10 @@
 #
 # Builds the static libcrypto that the default kcore build (KCORE_AES_BACKEND=openssl) links in for
 # AES-256-GCM, from the tarball pinned in fips/openssl.pin (OPENSSL_LIBCRYPTO_URL / _SHA256), checked
-# against its sha256. kcore calls one cipher through it ("AES-256-GCM" on a private library context
-# with the default provider, always with an IV from kcore_random), so every algorithm and subsystem
-# kcore never calls is configured out (OPTIONS below). The symbols are compiled hidden; CMake links
+# against its sha256. kcore calls it on a private library context with the default provider:
+# "AES-256-GCM" (always with an IV from kcore_random) and, since 0.6.0, SHA2-256/384, HMAC, HKDF and
+# P-384 (src/backend_native_evp.c), so every algorithm and subsystem kcore never calls is
+# configured out (OPTIONS below). The symbols are compiled hidden; CMake links
 # the archive into libkcore privately (cmake/KcoreOpenSSL.cmake).
 #
 # Writes <prefix>/include/openssl/*.h, <prefix>/lib/libcrypto.a, <prefix>/LICENSE-openssl.txt
@@ -70,11 +71,12 @@ fi
 # Configure options. The first line is how the library is built; the rest removes what kcore never
 # calls. OpenSSL 3.5.9 rejects unknown no-* options ("Unsupported options"), so a 3.5.x bump that
 # drops one fails here, loudly. Not removable: the default provider's RAND (the provider needs it
-# to start; kcore never draws from it), EVP, the core and the provider framework.
+# to start; since 0.6.0 kcore_p384_generate draws its key from it), EVP, the core and the provider
+# framework. EC stays in since 0.6.0 (P-384 ECDH); X25519/X448 and SM2 stay out.
 OPTIONS=(
     no-shared no-module no-apps no-tests no-docs no-engine no-legacy no-dso no-autoload-config no-pinshared
     no-sock no-http no-ocsp no-ct no-cms no-ts no-srp no-cmp no-comp no-srtp no-ssl3 no-tls no-dtls no-quic
-    no-ec no-ecx no-sm2 no-dh no-dsa no-ml-dsa no-ml-kem no-slh-dsa
+    no-ecx no-sm2 no-dh no-dsa no-ml-dsa no-ml-kem no-slh-dsa
     no-des no-rc2 no-rc4 no-idea no-seed no-camellia no-aria no-bf no-cast no-chacha no-poly1305 no-sm4 no-ocb
     no-siphash no-whirlpool no-blake2 no-scrypt no-cmac no-gost no-mdc2 no-rmd160 no-md4 no-sm3
     no-ui-console no-async no-rfc3779 no-psk no-ssl-trace

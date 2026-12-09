@@ -1,9 +1,9 @@
-# Knish.IO Crypto Core 0.5.0: API specification
+# Knish.IO Crypto Core 0.6.0: API specification
 
-**Status:** implemented in kcore 0.5.0 (unreleased). This document fixes the C interface, the byte
-formats, the limits, the error contract, where randomness comes from on each platform, and the one
-API every language binding exposes. A change to the code that changes any of these is a change to
-this document first.
+**Status:** §1–§9 are implemented in kcore 0.5.0; §10 adds the 0.6.0 calls (unreleased). This
+document fixes the C interface, the byte formats, the limits, the error contract, where randomness
+comes from on each platform, and the one API every language binding exposes. A change to the code
+that changes any of these is a change to this document first.
 
 ## 1. Goals and non-goals
 
@@ -11,9 +11,9 @@ Goals: a developer can generate keys, seal and open a message, sign and verify, 
 random bytes, in any supported language, with no ledger, no network client and no Node helper,
 and every language produces and accepts the same bytes.
 
-Non-goals for 0.5.0: TLS, certificates, key storage, hybrid (classical + post-quantum) key
-establishment, streaming encryption, incremental SHAKE, PBKDF2, HKDF, ML-KEM-512, ML-DSA-44/65,
-SLH-DSA.
+Non-goals: TLS, certificates, key storage, streaming encryption, incremental SHAKE, PBKDF2,
+ML-KEM-512, ML-DSA-44/65, SLH-DSA, LMS/HSS signing. The building blocks of a hybrid (classical +
+post-quantum) key establishment are available since 0.6.0 (§10); a combined scheme is not.
 
 ## 2. Principles
 
@@ -225,3 +225,78 @@ Measured approved-service indicators of the OpenSSL FIPS Provider 3.5.9 (Decembe
 - 0 (not approved): AES-256-GCM encryption with a caller IV; encapsulation with caller coins.
 - So every new 0.5.0 call reports approved in `libkcore-fips`. This is not a FIPS 140-3
   validation of kcore.
+
+## 10. Additions in 0.6.0 (ELF node `KCORE_1.5`)
+
+Twelve functions, 40 exports in total. `KCORE_ABI_VERSION` stays 1: additions only. The language
+bindings do not expose these calls yet.
+
+```c
+#define KCORE_SHA256_LEN 32
+#define KCORE_SHA384_LEN 48
+#define KCORE_HKDF_SHA384_MAX (255u * 48u)   /* 12240 */
+#define KCORE_HKDF_SHA384_INFO_MAX 32768u
+#define KCORE_P384_PK 97                     /* 0x04 || X || Y */
+#define KCORE_P384_SK 48                     /* big-endian scalar */
+#define KCORE_P384_SS 48                     /* x-coordinate of the shared point */
+```
+
+| Function | Purpose |
+|---|---|
+| `int kcore_sha256(const uint8_t *in, size_t inlen, uint8_t out[32])` | SHA-256 |
+| `int kcore_sha384(const uint8_t *in, size_t inlen, uint8_t out[48])` | SHA-384 |
+| `int kcore_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen, uint8_t out[48])` | HMAC-SHA-384 |
+| `int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info, size_t infolen, uint8_t *out, size_t outlen)` | RFC 5869 HKDF with SHA-384 |
+| `int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48])` | P-384 key pair from fresh randomness |
+| `int kcore_p384_check_pk(const uint8_t pk[97])` | 0 when `pk` passes full public-key validation |
+| `int kcore_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48])` | ECDH shared secret |
+| `int kcore_mlkem1024_check_pk(const uint8_t pk[1568])`, `int kcore_mlkem768_check_pk(const uint8_t pk[1184])` | FIPS 203 §7.2 modulus check |
+| `int kcore_mlkem1024_check_sk(const uint8_t sk[3168])`, `int kcore_mlkem768_check_sk(const uint8_t sk[2400])` | FIPS 203 §7.3 hash check |
+| `int kcore_lms_verify(const uint8_t *pk, size_t pklen, const uint8_t *msg, size_t msglen, const uint8_t *sig, size_t siglen)` | Single-tree LMS verification (RFC 8554) |
+
+Rules:
+- Every call returns 0 or -1 and touches no output on -1. A pointer may be NULL only when its
+  length is 0; every input length is at most `KCORE_AEAD_MAX`; an output pointer equal to an input
+  pointer is refused.
+- HKDF: `saltlen` 0 means the RFC 5869 default salt of 48 zero bytes; `infolen` is at most
+  `KCORE_HKDF_SHA384_INFO_MAX` (OpenSSL's limit, applied in every build so all builds refuse the
+  same inputs); `outlen` is 1..`KCORE_HKDF_SHA384_MAX`.
+- P-384: public keys are uncompressed only. `kcore_p384_check_pk` and `kcore_p384_ecdh` refuse a
+  first byte other than `0x04`, then run full public-key validation (NIST SP 800-56A Rev. 3
+  §5.6.2.3.3: coordinates in range, on the curve, not the point at infinity). `kcore_p384_ecdh`
+  refuses a scalar of 0 or at least the group order (checked without branching on the secret
+  bytes). `ss` is the x-coordinate of the shared point, 48 bytes big-endian.
+- `kcore_lms_verify` accepts the SHA-256 parameter sets (LMS typecodes `0x05`–`0x09`, LM-OTS
+  `0x01`–`0x04`) and the SHA-256/192 sets (LMS `0x0A`–`0x0E`, LM-OTS `0x05`–`0x08`, from the IANA
+  LMS registry), with the LMS and LM-OTS hash of the same family. Lengths must match the parameter
+  set exactly; `q` must be below 2^h; the root is compared in constant time. SHAKE parameter sets
+  and HSS are refused. There is no LMS signing.
+
+What each build does:
+
+| Call | Default build, native | Default build, WebAssembly | `libkcore-fips` |
+|---|---|---|---|
+| SHA-2, HMAC, HKDF | OpenSSL 3.5 libcrypto, private default-provider context | BearSSL `sha2small`/`sha2big`/`hmac`, HKDF written over that HMAC | module `EVP_MD`/`EVP_MAC`/`EVP_KDF` |
+| P-384 | OpenSSL libcrypto (`no-ec` removed from the trimmed build); key generation draws from libcrypto's default-provider DRBG, which the operating-system generator seeds, not from `kcore_random` (an exception to §2 principle 2) | not available: -1 | module `EVP_PKEY`, module DRBG |
+| ML-KEM checks | mlkem-native `check_pk`/`check_sk` | same | module key import, which runs the same checks |
+| LMS | `src/lms_verify.c` over `kb_sha256` | same | same; only the SHA-256 calls run in the module |
+
+Limits of `libkcore-fips`: the module refuses HMAC keys and HKDF input keys shorter than 112 bits
+(14 bytes): `kcore_hmac_sha384` and `kcore_hkdf_sha384` return -1 there, while the default build
+computes them. RFC 4231 test case 2 (a 4-byte key) is therefore a known answer only in the default
+build.
+
+Measured indicators of the OpenSSL FIPS Provider 3.5.9 after each call (December 2026, Debian
+trixie arm64 in a container, which is not a tested environment of CMVP certificate #5586):
+- 1: `kcore_sha256`, `kcore_sha384`, `kcore_hmac_sha384` and `kcore_hkdf_sha384` (keys of at
+  least 14 bytes), `kcore_p384_generate`, `kcore_p384_ecdh`.
+- -1 (no indicator): `kcore_p384_check_pk` and the four ML-KEM checks, which are key validations
+  with no operation indicator.
+- 0: `kcore_lms_verify` after a valid signature, set by kcore: the LMS logic runs outside the
+  module. This is not a FIPS 140-3 validation of kcore.
+
+Tests: Wycheproof `hmac_sha384_test.json`, `hkdf_sha384_test.json` and
+`ecdh_secp384r1_ecpoint_test.json` (uncompressed points only; other encodings are counted as
+skipped); NIST ACVP LMS sigVer (M24/N24) and RFC 8554 Appendix F split into single trees, each
+valid case with a flipped signature, a flipped message and `q` = 2^h as negatives; and
+`check_v06` in `tests/kcore_selftest.c` for the known answers and refusals above.

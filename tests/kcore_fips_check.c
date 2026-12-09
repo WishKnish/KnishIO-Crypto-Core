@@ -5,8 +5,8 @@
  * openssl-fips) that the vector selftest cannot make. Linked against libkcore-fips.
  *
  *   closed   The provider did not load (the caller points KCORE_FIPS_CONF / KCORE_FIPS_MODULE_DIR at
- *            something broken): kcore_fips_mode() is -1, every operation (the 0.5.0 calls included)
- *            returns -1 with its outputs untouched, and kcore_module_info() says why.
+ *            something broken): kcore_fips_mode() is -1, every operation (the 0.5.0 and 0.6.0 calls
+ *            included) returns -1 with its outputs untouched, and kcore_module_info() says why.
  *   fork     After the parent has used the module's DRBG, a child and its parent each encapsulate to
  *            the same key: the ciphertexts must differ (the DRBG reseeds across fork). Mode 1 only.
  *   threads  Eight threads sign concurrently, each checking its own kcore_last_indicator(): in the
@@ -84,6 +84,24 @@ static int closed(void) {
     if (kcore_mldsa87_sign_hedged(sk, NULL, 0, NULL, 0, sig) != -1 || !untouched(sig, sizeof sig)) {
         return fail("mldsa sign_hedged");
     }
+    /* 0.6.0: SHA-2, HMAC, HKDF, P-384, ML-KEM key checks, LMS. */
+    static uint8_t p384[KCORE_P384_PK], p384sk[KCORE_P384_SK], lms[64];
+    memset(sig, 0xA5, sizeof sig);
+    memset(p384, 0, sizeof p384);
+    p384[0] = 0x04;
+    memset(p384sk, 1, sizeof p384sk);
+    if (kcore_sha256(key, sizeof key, out) != -1 || !untouched(out, sizeof out)) return fail("sha256");
+    if (kcore_sha384(key, sizeof key, sig) != -1 || !untouched(sig, KCORE_SHA384_LEN)) return fail("sha384");
+    if (kcore_hmac_sha384(key, sizeof key, pt, 4, sig) != -1 || !untouched(sig, KCORE_SHA384_LEN)) return fail("hmac");
+    if (kcore_hkdf_sha384(NULL, 0, key, sizeof key, NULL, 0, sig, 64) != -1 || !untouched(sig, 64)) return fail("hkdf");
+    if (kcore_p384_generate(sig, sig + KCORE_P384_PK) != -1 || !untouched(sig, KCORE_P384_PK + KCORE_P384_SK)) {
+        return fail("p384 generate");
+    }
+    if (kcore_p384_check_pk(p384) != -1) return fail("p384 check_pk");
+    if (kcore_p384_ecdh(p384sk, p384, sig) != -1 || !untouched(sig, KCORE_P384_SS)) return fail("p384 ecdh");
+    if (kcore_mlkem1024_check_pk(pk) != -1 || kcore_mlkem1024_check_sk(sk) != -1) return fail("mlkem1024 check");
+    if (kcore_mlkem768_check_pk(pk) != -1 || kcore_mlkem768_check_sk(sk) != -1) return fail("mlkem768 check");
+    if (kcore_lms_verify(lms, 56, pt, 4, sig, 1292) != -1) return fail("lms verify");
     printf("FIPSCHECK closed ok: %s\n", info);
     return 0;
 }

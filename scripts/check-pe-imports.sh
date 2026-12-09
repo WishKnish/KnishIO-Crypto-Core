@@ -8,8 +8,8 @@
 #   KERNEL32.dll        the Windows API
 #   api-ms-win-crt-*    the Universal C Runtime API sets (zig's mingw target links the UCRT)
 #   ADVAPI32.dll        OpenSSL libcrypto: event-log reporting and its DRBG's legacy seed source
-#                       (CryptGenRandom), which kcore never asks for: every IV and key comes from
-#                       kcore_random (since 0.5.0)
+#                       (CryptGenRandom); every IV and ML-KEM/ML-DSA key comes from kcore_random
+#                       (since 0.5.0), and only kcore_p384_generate draws from that DRBG (since 0.6.0)
 #   USER32.dll          OpenSSL libcrypto: its fatal-error message box (since 0.5.0)
 # Not allowed, among others: WS2_32 and CRYPT32 (libcrypto is built no-sock no-winstore) and
 # bcryptprimitives.dll: kcore_random reaches ProcessPrng through LoadLibraryExW at run time

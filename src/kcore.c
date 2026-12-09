@@ -2,8 +2,10 @@
  * Copyright (C) 2026 WishKnish Corp. */
 /*
  * kcore: the public API layer for SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
- * ML-KEM-1024/768 and ML-DSA-87, and since 0.5.0 random bytes, AES-256-GCM and ML-KEM sealed
- * messages (docs/API-SPEC.md section 4: KEM ciphertext || IV || AES-256-GCM ciphertext || tag).
+ * ML-KEM-1024/768 and ML-DSA-87, since 0.5.0 random bytes, AES-256-GCM and ML-KEM sealed
+ * messages (docs/API-SPEC.md section 4: KEM ciphertext || IV || AES-256-GCM ciphertext || tag), and
+ * since 0.6.0 SHA-256/384, HMAC-SHA-384, HKDF-SHA-384, P-384 ECDH, the ML-KEM key checks and LMS
+ * verification (src/lms_verify.c, docs/API-SPEC.md section 10).
  *
  * This file checks arguments, runs each operation into temporary buffers and copies the result out
  * only on success (so no output is touched on -1), wipes secret scratch, and builds the WOTS+
@@ -380,4 +382,152 @@ int kcore_mlkem768_seal(const uint8_t pk[1184], const uint8_t *aad, size_t aadle
 int kcore_mlkem768_open(const uint8_t sk[2400], const uint8_t *aad, size_t aadlen, const uint8_t *in, size_t inlen,
                         uint8_t *pt) {
     return mlkem_open(KB_MLKEM768, KCORE_MLKEM768_CT, sk, aad, aadlen, in, inlen, pt);
+}
+
+/* --- 0.6.0: SHA-2, HMAC/HKDF-SHA-384, P-384, ML-KEM key checks, LMS (ELF node KCORE_1.5) -------- */
+
+/* A pointer may be NULL only when its length is 0; lengths up to KCORE_AEAD_MAX. */
+static int buf_ok(const uint8_t *p, size_t n) { return !(p == NULL && n != 0) && n <= KCORE_AEAD_MAX; }
+
+static const uint8_t *or_empty(const uint8_t *p) { return p != NULL ? p : g_empty; }
+
+int kcore_sha256(const uint8_t *in, size_t inlen, uint8_t out[32]) {
+    uint8_t t[KCORE_SHA256_LEN];
+    kb_op_begin();
+    if (out == NULL || !buf_ok(in, inlen) || out == in) return -1;
+    if (kb_sha256(or_empty(in), inlen, t) != 0) return -1;
+    memcpy(out, t, sizeof t);
+    return 0;
+}
+
+int kcore_sha384(const uint8_t *in, size_t inlen, uint8_t out[48]) {
+    uint8_t t[KCORE_SHA384_LEN];
+    kb_op_begin();
+    if (out == NULL || !buf_ok(in, inlen) || out == in) return -1;
+    if (kb_sha384(or_empty(in), inlen, t) != 0) return -1;
+    memcpy(out, t, sizeof t);
+    return 0;
+}
+
+int kcore_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen, uint8_t out[48]) {
+    uint8_t t[KCORE_SHA384_LEN];
+    int rc = -1;
+    kb_op_begin();
+    if (out == NULL || !buf_ok(key, keylen) || !buf_ok(msg, msglen) || out == key || out == msg) return -1;
+    if (kb_hmac_sha384(or_empty(key), keylen, or_empty(msg), msglen, t) == 0) {
+        memcpy(out, t, sizeof t);
+        rc = 0;
+    }
+    kcore_wipe(t, sizeof t);
+    return rc;
+}
+
+/* saltlen 0: the RFC 5869 default salt, HashLen zero bytes. The output is derived into a temporary
+ * and reaches out only on success. */
+int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info,
+                      size_t infolen, uint8_t *out, size_t outlen) {
+    static const uint8_t zero_salt[KCORE_SHA384_LEN] = {0};
+    uint8_t t[KCORE_HKDF_SHA384_MAX];
+    int rc = -1;
+    kb_op_begin();
+    if (out == NULL || outlen < 1 || outlen > KCORE_HKDF_SHA384_MAX) return -1;
+    if (!buf_ok(salt, saltlen) || !buf_ok(ikm, ikmlen) || !buf_ok(info, infolen)) return -1;
+    if (infolen > KCORE_HKDF_SHA384_INFO_MAX) return -1;
+    if (out == salt || out == ikm || out == info) return -1;
+    if (saltlen == 0) {
+        salt = zero_salt;
+        saltlen = sizeof zero_salt;
+    }
+    if (kb_hkdf_sha384(salt, saltlen, or_empty(ikm), ikmlen, or_empty(info), infolen, t, outlen) == 0) {
+        memcpy(out, t, outlen);
+        rc = 0;
+    }
+    kcore_wipe(t, outlen);
+    return rc;
+}
+
+int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48]) {
+    uint8_t tpk[KCORE_P384_PK];
+    uint8_t tsk[KCORE_P384_SK];
+    int rc = -1;
+    kb_op_begin();
+    if (pk == NULL || sk == NULL || (void *)pk == (void *)sk) return -1;
+    if (kb_p384_generate(tpk, tsk) == 0) {
+        memcpy(pk, tpk, sizeof tpk);
+        memcpy(sk, tsk, sizeof tsk);
+        rc = 0;
+    }
+    kcore_wipe(tsk, sizeof tsk);
+    return rc;
+}
+
+int kcore_p384_check_pk(const uint8_t pk[97]) {
+    kb_op_begin();
+    if (pk == NULL || pk[0] != 0x04) return -1;
+    return kb_p384_check_pk(pk);
+}
+
+/* 1 when the big-endian scalar k is in 1..n-1 (n the P-384 group order): the borrow out of k - n is
+ * 1 exactly when k < n. No branch on the secret bytes. */
+static int p384_scalar_ok(const uint8_t k[48]) {
+    static const uint8_t n[KCORE_P384_SK] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+        0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73};
+    unsigned borrow = 0, acc = 0;
+    for (size_t i = KCORE_P384_SK; i-- > 0;) {
+        unsigned d = (unsigned)k[i] - (unsigned)n[i] - borrow;
+        borrow = (d >> 8u) & 1u;
+        acc |= k[i];
+    }
+    return (int)(borrow & (unsigned)(acc != 0));
+}
+
+int kcore_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48]) {
+    uint8_t t[KCORE_P384_SS];
+    int rc = -1;
+    kb_op_begin();
+    if (sk == NULL || peer_pk == NULL || ss == NULL || ss == sk || ss == peer_pk) return -1;
+    if (peer_pk[0] != 0x04 || !p384_scalar_ok(sk)) return -1;
+    if (kb_p384_ecdh(sk, peer_pk, t) == 0) {
+        memcpy(ss, t, sizeof t);
+        rc = 0;
+    }
+    kcore_wipe(t, sizeof t);
+    return rc;
+}
+
+int kcore_mlkem1024_check_pk(const uint8_t pk[1568]) {
+    kb_op_begin();
+    if (pk == NULL) return -1;
+    return kb_mlkem_check_pk(KB_MLKEM1024, pk);
+}
+
+int kcore_mlkem1024_check_sk(const uint8_t sk[3168]) {
+    kb_op_begin();
+    if (sk == NULL) return -1;
+    return kb_mlkem_check_sk(KB_MLKEM1024, sk);
+}
+
+int kcore_mlkem768_check_pk(const uint8_t pk[1184]) {
+    kb_op_begin();
+    if (pk == NULL) return -1;
+    return kb_mlkem_check_pk(KB_MLKEM768, pk);
+}
+
+int kcore_mlkem768_check_sk(const uint8_t sk[2400]) {
+    kb_op_begin();
+    if (sk == NULL) return -1;
+    return kb_mlkem_check_sk(KB_MLKEM768, sk);
+}
+
+/* The LMS logic (src/lms_verify.c) runs outside the FIPS module, which performs only its SHA-256
+ * calls: a verified signature therefore reports indicator 0 in libkcore-fips. */
+int kcore_lms_verify(const uint8_t *pk, size_t pklen, const uint8_t *msg, size_t msglen, const uint8_t *sig,
+                     size_t siglen) {
+    kb_op_begin();
+    if (!buf_ok(pk, pklen) || !buf_ok(msg, msglen) || !buf_ok(sig, siglen) || pk == NULL || sig == NULL) return -1;
+    if (kl_lms_verify(pk, pklen, or_empty(msg), msglen, sig, siglen) != 0) return -1;
+    kb_note_unapproved();
+    return 0;
 }

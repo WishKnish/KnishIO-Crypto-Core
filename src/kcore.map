@@ -24,3 +24,10 @@ KCORE_1.4 {
           kcore_mlkem1024_seal; kcore_mlkem1024_open; kcore_mlkem768_seal; kcore_mlkem768_open;
           kcore_mldsa87_sign_hedged;
 } KCORE_1.3;
+
+KCORE_1.5 {
+  global: kcore_sha256; kcore_sha384; kcore_hmac_sha384; kcore_hkdf_sha384;
+          kcore_p384_generate; kcore_p384_check_pk; kcore_p384_ecdh;
+          kcore_mlkem1024_check_pk; kcore_mlkem1024_check_sk; kcore_mlkem768_check_pk; kcore_mlkem768_check_sk;
+          kcore_lms_verify;
+} KCORE_1.4;

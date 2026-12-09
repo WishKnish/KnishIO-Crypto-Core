@@ -3,7 +3,8 @@
 /*
  * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
  * ML-KEM-1024/768, ML-DSA-87, and since 0.5.0 random bytes, AES-256-GCM, ML-KEM sealed messages and
- * key generation from kcore's own randomness).
+ * key generation from kcore's own randomness; since 0.6.0 SHA-256, SHA-384, HMAC-SHA-384,
+ * HKDF-SHA-384, P-384 ECDH, the ML-KEM key checks and LMS verification).
  * Every function except kcore_abi_version, kcore_fips_mode and kcore_last_indicator returns 0 on
  * success and -1 on invalid arguments or failure; on -1 no output is touched.
  *
@@ -22,9 +23,9 @@ extern "C" {
 #endif
 
 #define KCORE_VERSION_MAJOR 0
-#define KCORE_VERSION_MINOR 5
+#define KCORE_VERSION_MINOR 6
 #define KCORE_VERSION_PATCH 0
-#define KCORE_VERSION_STRING "0.5.0"
+#define KCORE_VERSION_STRING "0.6.0"
 #define KCORE_ABI_VERSION 1
 
 #if defined(_WIN32)
@@ -172,6 +173,48 @@ KCORE_API int kcore_mlkem768_open(const uint8_t sk[2400], const uint8_t *aad, si
  * kcore_mldsa87_sign without rnd. */
 KCORE_API int kcore_mldsa87_sign_hedged(const uint8_t sk[4896], const uint8_t *msg, size_t msglen,
                                         const uint8_t *ctx, size_t ctxlen, uint8_t sig[4627]);
+
+/*
+ * Since 0.6.0 (ELF version node KCORE_1.5): SHA-2, HMAC and HKDF over SHA-384, P-384 ECDH, the
+ * FIPS 203 key checks and RFC 8554 LMS verification. Same rules as the 0.5.0 calls: every input
+ * length is at most KCORE_AEAD_MAX, a pointer may be NULL only when its length is 0, and output
+ * buffers must not overlap inputs (identical pointers are refused). P-384 is not available in the
+ * WebAssembly and BearSSL builds: the three kcore_p384_* calls return -1 there.
+ */
+#define KCORE_SHA256_LEN 32
+#define KCORE_SHA384_LEN 48
+#define KCORE_HKDF_SHA384_MAX (255u * 48u) /* 12240 */
+#define KCORE_HKDF_SHA384_INFO_MAX 32768u  /* OpenSSL's HKDF info limit, applied in every build */
+#define KCORE_P384_PK 97                   /* 0x04 || X || Y */
+#define KCORE_P384_SK 48                   /* big-endian scalar */
+#define KCORE_P384_SS 48                   /* x-coordinate of the shared point */
+
+KCORE_API int kcore_sha256(const uint8_t *in, size_t inlen, uint8_t out[32]);
+KCORE_API int kcore_sha384(const uint8_t *in, size_t inlen, uint8_t out[48]);
+KCORE_API int kcore_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen,
+                                uint8_t out[48]);
+/* RFC 5869 with SHA-384; saltlen 0 means the default salt of 48 zero bytes; infolen at most
+ * KCORE_HKDF_SHA384_INFO_MAX; outlen 1..KCORE_HKDF_SHA384_MAX. */
+KCORE_API int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen,
+                                const uint8_t *info, size_t infolen, uint8_t *out, size_t outlen);
+/* P-384 key pair from fresh randomness: pk uncompressed (0x04 || X || Y), sk the big-endian scalar. */
+KCORE_API int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48]);
+/* 0 when pk is an uncompressed point that passes full public-key validation (NIST SP 800-56A Rev. 3
+ * section 5.6.2.3.3: coordinates in range, on the curve, not the point at infinity). */
+KCORE_API int kcore_p384_check_pk(const uint8_t pk[97]);
+/* ECDH: ss = x-coordinate of sk * peer_pk (48 bytes, big-endian). sk must be 1..n-1 and peer_pk must
+ * pass kcore_p384_check_pk. */
+KCORE_API int kcore_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48]);
+/* FIPS 203 input checks: 0 when the key passes (section 7.2 modulus check for an encapsulation
+ * key, section 7.3 hash check for a decapsulation key), -1 otherwise. */
+KCORE_API int kcore_mlkem1024_check_pk(const uint8_t pk[1568]);
+KCORE_API int kcore_mlkem1024_check_sk(const uint8_t sk[3168]);
+KCORE_API int kcore_mlkem768_check_pk(const uint8_t pk[1184]);
+KCORE_API int kcore_mlkem768_check_sk(const uint8_t sk[2400]);
+/* 0 only when sig is a valid single-tree LMS signature (RFC 8554; SHA-256 and SHA-256/192 parameter
+ * sets, no HSS) of msg under pk; -1 otherwise or on invalid arguments. Verification only. */
+KCORE_API int kcore_lms_verify(const uint8_t *pk, size_t pklen, const uint8_t *msg, size_t msglen,
+                               const uint8_t *sig, size_t siglen);
 
 #ifdef __cplusplus
 }

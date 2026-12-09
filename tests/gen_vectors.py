@@ -7,9 +7,12 @@ Writes <out-dir>/differential.json: seeded differential cases, a `canonical` sec
 cross-platform-test-vectors.json fixture, and an `acvp` section built from the acvp-kcore-vectors.json
 fixture (NIST ACVP sample vectors for ML-KEM-768/1024, ML-DSA-87 and SHAKE-256), one case per line so
 that tests/kcore_selftest.c can read it without a JSON library. Each case carries its expected output.
-ML-DSA cases are keyed "dseed" (keygen), "dsk" (signing) and "dpk" (verification).
+ML-DSA cases are keyed "dseed" (keygen), "dsk" (signing) and "dpk" (verification). Since 0.6.0 the
+`wycheproof` section adds HMAC-SHA-384 ("hmac384"), HKDF-SHA-384 ("hkdf384") and P-384 ECDH
+("ecdh384") cases, and an `lms` section carries the lms-kcore-vectors.json cases ("lms").
 
-Usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> <out-dir>
+Usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> <wycheproof-kcore.json>
+       <lms-kcore-vectors.json> <out-dir>
 """
 import base64
 import hashlib
@@ -168,20 +171,36 @@ def wycheproof_cases(wy):
         mlkem.append(case)
     dsa = [{"id": "wdv87_%d" % t["tcId"], "dpk": t["pk"], "msg": t["msg"], "ctx": t["ctx"], "sig": t["sig"],
             "valid": 1 if t["result"] == "valid" else 0} for t in wy["mldsa87_verify"]]
-    return [("aesgcm", aes), ("mlkem", mlkem), ("dverify", dsa)]
+    # 0.6.0. HMAC: the first tlen bytes of the 48-byte tag must equal "tag" exactly when valid.
+    hmac = [{"id": "whm384_%d" % t["tcId"], "hmac384": t["key"], "msg": t["msg"], "tag": t["tag"],
+             "tlen": t["tagSize"] // 8, "valid": 1 if t["result"] == "valid" else 0} for t in wy["hmac_sha384"]]
+    hkdf = [{"id": "whk384_%d" % t["tcId"], "hkdf384": t["ikm"], "salt": t["salt"], "info": t["info"],
+             "size": t["size"], "okm": t["okm"], "valid": 1 if t["result"] == "valid" else 0}
+            for t in wy["hkdf_sha384"]]
+    ecdh = [{"id": "wec384_%d" % t["tcId"], "ecdh384": t["private"], "pub": t["public"], "shared": t["shared"],
+             "valid": 1 if t["result"] == "valid" else 0} for t in wy["ecdh_p384"]]
+    return [("aesgcm", aes), ("mlkem", mlkem), ("dverify", dsa), ("hmac384", hmac), ("hkdf384", hkdf),
+            ("ecdh384", ecdh)]
+
+
+def lms_cases(doc):
+    """tests/fixtures/lms-kcore-vectors.json (tests/convert_lms_vectors.py) as selftest lines."""
+    return [{"id": "lms_" + c["id"], "lms": c["pk"], "msg": c["msg"], "sig": c["sig"], "valid": 1 if c["valid"] else 0}
+            for c in doc["lms"]]
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         print("usage: gen_vectors.py <cross-platform-test-vectors.json> <acvp-kcore-vectors.json> "
-              "<wycheproof-kcore.json> <out-dir>", file=sys.stderr)
+              "<wycheproof-kcore.json> <lms-kcore-vectors.json> <out-dir>", file=sys.stderr)
         return 2
     vectors = json.load(open(sys.argv[1], encoding="utf-8"))["vectors"]
     acvp = acvp_cases(json.load(open(sys.argv[2], encoding="utf-8")))
     if acvp is None:
         return 2
     wycheproof = wycheproof_cases(json.load(open(sys.argv[3], encoding="utf-8")))
-    out_dir = sys.argv[4]
+    lms = lms_cases(json.load(open(sys.argv[4], encoding="utf-8")))
+    out_dir = sys.argv[5]
     os.makedirs(out_dir, exist_ok=True)
 
     for t in vectors["hash_normalization"]["tests"]:
@@ -306,16 +325,18 @@ def main():
         ]) + "\n}",
         '"acvp":{\n' + ",\n".join(block(name, cases) for name, cases in acvp) + "\n}",
         '"wycheproof":{\n' + ",\n".join(block(name, cases) for name, cases in wycheproof) + "\n}",
+        block("lms", lms),
     ]) + "\n}\n"
     json.loads(doc)  # the line format must stay valid JSON
     with open(os.path.join(out_dir, "differential.json"), "w", encoding="utf-8") as f:
         f.write(doc)
 
     print("vectors: shake=%d chains=%d address=%d mlkem=%d mldsa=%d canonical=%d/%d/%d/%d/%d "
-          "acvp=%s wycheproof=%s" % (
+          "acvp=%s wycheproof=%s lms=%d" % (
               len(shake_cases), len(chain_cases), len(address_cases), len(mlkem_cases), len(mldsa_cases),
               len(canon_shake), len(canon_address), len(canon_chains), len(canon_mlkem), len(canon_envelope),
-              "/".join(str(len(cases)) for _, cases in acvp), "/".join(str(len(cases)) for _, cases in wycheproof)))
+              "/".join(str(len(cases)) for _, cases in acvp), "/".join(str(len(cases)) for _, cases in wycheproof),
+              len(lms)))
     return 0
 
 

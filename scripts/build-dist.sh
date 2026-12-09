@@ -25,12 +25,14 @@ WASI_SHA256_x86_64_linux=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aaf
 WASI_SHA256_arm64_macos=9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9
 ZIG_VERSION=0.16.0
 EXPORTS=(kcore_abi_version kcore_aes256gcm_open kcore_aes256gcm_seal kcore_chains_hex kcore_fips_mode
-         kcore_last_indicator kcore_mldsa87_generate kcore_mldsa87_keypair kcore_mldsa87_sign
-         kcore_mldsa87_sign_hedged kcore_mldsa87_verify kcore_mlkem1024_decaps kcore_mlkem1024_encaps
+         kcore_hkdf_sha384 kcore_hmac_sha384 kcore_last_indicator kcore_lms_verify kcore_mldsa87_generate
+         kcore_mldsa87_keypair kcore_mldsa87_sign kcore_mldsa87_sign_hedged kcore_mldsa87_verify
+         kcore_mlkem1024_check_pk kcore_mlkem1024_check_sk kcore_mlkem1024_decaps kcore_mlkem1024_encaps
          kcore_mlkem1024_generate kcore_mlkem1024_keypair kcore_mlkem1024_open kcore_mlkem1024_seal
-         kcore_mlkem768_decaps kcore_mlkem768_encaps kcore_mlkem768_generate kcore_mlkem768_keypair
-         kcore_mlkem768_open kcore_mlkem768_seal kcore_module_info kcore_random kcore_shake256
-         kcore_wots_address kcore_wots_address_v2)
+         kcore_mlkem768_check_pk kcore_mlkem768_check_sk kcore_mlkem768_decaps kcore_mlkem768_encaps
+         kcore_mlkem768_generate kcore_mlkem768_keypair kcore_mlkem768_open kcore_mlkem768_seal
+         kcore_module_info kcore_p384_check_pk kcore_p384_ecdh kcore_p384_generate kcore_random
+         kcore_sha256 kcore_sha384 kcore_shake256 kcore_wots_address kcore_wots_address_v2)
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
@@ -184,9 +186,13 @@ wasm32)
         '-DKCORE_AES_INFO="BearSSL 7bea48e5 (aes_ct, ghash_ctmul32)"' \
         -Wl,-z,stack-size=1048576 \
         src/kcore.c src/backend_native.c src/mlkem_multilevel.c src/mldsa_native_unit.c \
-        src/kcore_random.c src/aes_gcm_bearssl.c external/bearssl/src/symcipher/aes_ct.c \
+        src/kcore_random.c src/lms_verify.c src/aes_gcm_bearssl.c src/backend_native_bearssl_extra.c \
+        external/bearssl/src/symcipher/aes_ct.c \
         external/bearssl/src/symcipher/aes_ct_enc.c external/bearssl/src/symcipher/aes_ct_ctr.c \
-        external/bearssl/src/hash/ghash_ctmul32.c -o "$P/kcore.wasm" \
+        external/bearssl/src/hash/ghash_ctmul32.c external/bearssl/src/hash/sha2small.c \
+        external/bearssl/src/hash/sha2big.c external/bearssl/src/mac/hmac.c \
+        external/bearssl/src/codec/dec32be.c external/bearssl/src/codec/enc32be.c \
+        external/bearssl/src/codec/dec64be.c external/bearssl/src/codec/enc64be.c -o "$P/kcore.wasm" \
         "${exports[@]}"
     cp include/kcore.h include/kcore.hpp "$P/include/"
     cp external/bearssl/LICENSE.txt "$P/LICENSE-bearssl"
