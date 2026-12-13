@@ -179,6 +179,18 @@ int run() {
     expect_error(kcore::errc::bad_argument, [] { kcore::hkdf_sha384(kcore::bytes(16), 0); }, "hkdf length 0");
     expect_error(kcore::errc::bad_argument, [] { kcore::hkdf_sha384(kcore::bytes(16), KCORE_HKDF_SHA384_MAX + 1); },
                  "hkdf length max+1");
+    const kcore::bytes dk = kcore::pbkdf2_hmac_sha256(text("correct horse battery staple"), text("0123456789abcdef"),
+                                                      1000, 32);
+    expect(dk.size() == 32 && dk[0] == 0xca && dk[31] == 0x52, "pbkdf2 known answer");
+    expect_error(kcore::errc::bad_argument,
+                 [] { kcore::pbkdf2_hmac_sha256(text("pw"), text("0123456789abcdef"), 0, 32); }, "pbkdf2 iter 0");
+    expect_error(kcore::errc::bad_argument,
+                 [] { kcore::pbkdf2_hmac_sha256(text("pw"), text("0123456789abcdef"), 1000, 0); }, "pbkdf2 out 0");
+    expect_error(kcore::errc::bad_argument,
+                 [] {
+                     kcore::pbkdf2_hmac_sha256(text("pw"), text("0123456789abcdef"), 1000, KCORE_PBKDF2_MAX_OUT + 1);
+                 },
+                 "pbkdf2 out max+1");
     const kcore::key_pair k1024 = kcore::mlkem1024::generate();
     const kcore::key_pair k768 = kcore::mlkem768::generate();
     expect(kcore::mlkem1024::check_public_key(k1024.public_key) && kcore::mlkem1024::check_secret_key(k1024.secret_key),

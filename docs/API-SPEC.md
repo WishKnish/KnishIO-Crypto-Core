@@ -11,9 +11,10 @@ Goals: a developer can generate keys, seal and open a message, sign and verify, 
 random bytes, in any supported language, with no ledger, no network client and no Node helper,
 and every language produces and accepts the same bytes.
 
-Non-goals: TLS, certificates, key storage, streaming encryption, incremental SHAKE, PBKDF2,
+Non-goals: TLS, certificates, key storage, streaming encryption, incremental SHAKE,
 ML-KEM-512, ML-DSA-44/65, SLH-DSA, LMS/HSS signing. The building blocks of a hybrid (classical +
-post-quantum) key establishment are available since 0.6.0 (§10); a combined scheme is not.
+post-quantum) key establishment and passphrase-based secret wrapping at rest are available since
+0.6.0 (§10); a combined hybrid scheme is not.
 
 ## 2. Principles
 
@@ -228,7 +229,7 @@ Measured approved-service indicators of the OpenSSL FIPS Provider 3.5.9 (Decembe
 
 ## 10. Additions in 0.6.0 (ELF node `KCORE_1.5`)
 
-Twelve functions, 40 exports in total. `KCORE_ABI_VERSION` stays 1: additions only. The language
+Thirteen functions, 41 exports in total. `KCORE_ABI_VERSION` stays 1: additions only. The language
 bindings do not expose these calls yet.
 
 ```c
@@ -236,6 +237,8 @@ bindings do not expose these calls yet.
 #define KCORE_SHA384_LEN 48
 #define KCORE_HKDF_SHA384_MAX (255u * 48u)   /* 12240 */
 #define KCORE_HKDF_SHA384_INFO_MAX 32768u
+#define KCORE_PBKDF2_MAX_OUT 1024u
+#define KCORE_PBKDF2_MAX_ITER 10000000u
 #define KCORE_P384_PK 97                     /* 0x04 || X || Y */
 #define KCORE_P384_SK 48                     /* big-endian scalar */
 #define KCORE_P384_SS 48                     /* x-coordinate of the shared point */
@@ -247,6 +250,7 @@ bindings do not expose these calls yet.
 | `int kcore_sha384(const uint8_t *in, size_t inlen, uint8_t out[48])` | SHA-384 |
 | `int kcore_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t msglen, uint8_t out[48])` | HMAC-SHA-384 |
 | `int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info, size_t infolen, uint8_t *out, size_t outlen)` | RFC 5869 HKDF with SHA-384 |
+| `int kcore_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen, uint32_t iterations, uint8_t *out, size_t outlen)` | RFC 2898 / NIST SP 800-132 PBKDF2-HMAC-SHA-256 |
 | `int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48])` | P-384 key pair from fresh randomness |
 | `int kcore_p384_check_pk(const uint8_t pk[97])` | 0 when `pk` passes full public-key validation |
 | `int kcore_p384_ecdh(const uint8_t sk[48], const uint8_t peer_pk[97], uint8_t ss[48])` | ECDH shared secret |
@@ -261,6 +265,10 @@ Rules:
 - HKDF: `saltlen` 0 means the RFC 5869 default salt of 48 zero bytes; `infolen` is at most
   `KCORE_HKDF_SHA384_INFO_MAX` (OpenSSL's limit, applied in every build so all builds refuse the
   same inputs); `outlen` is 1..`KCORE_HKDF_SHA384_MAX`.
+- PBKDF2: `iterations` is 1..`KCORE_PBKDF2_MAX_ITER` (10,000,000) and `outlen` is
+  1..`KCORE_PBKDF2_MAX_OUT` (1,024). In `libkcore-fips` the OpenSSL FIPS provider enforces NIST
+  SP 800-132 floors (`iterations` ≥ 1,000, `saltlen` ≥ 16, `outlen` ≥ 14, `passlen` ≥ 1) and
+  returns -1 for weaker inputs; the default build computes RFC 6070 / RFC 7914 vectors as well.
 - P-384: public keys are uncompressed only. `kcore_p384_check_pk` and `kcore_p384_ecdh` refuse a
   first byte other than `0x04`, then run full public-key validation (NIST SP 800-56A Rev. 3
   §5.6.2.3.3: coordinates in range, on the curve, not the point at infinity). `kcore_p384_ecdh`
@@ -276,7 +284,7 @@ What each build does:
 
 | Call | Default build, native | Default build, WebAssembly | `libkcore-fips` |
 |---|---|---|---|
-| SHA-2, HMAC, HKDF | OpenSSL 3.5 libcrypto, private default-provider context | BearSSL `sha2small`/`sha2big`/`hmac`, HKDF written over that HMAC | module `EVP_MD`/`EVP_MAC`/`EVP_KDF` |
+| SHA-2, HMAC, HKDF, PBKDF2 | OpenSSL 3.5 libcrypto, private default-provider context | BearSSL `sha2small`/`sha2big`/`hmac`, HKDF and PBKDF2 written over that HMAC | module `EVP_MD`/`EVP_MAC`/`EVP_KDF` |
 | P-384 | OpenSSL libcrypto (`no-ec` removed from the trimmed build); key generation draws from libcrypto's default-provider DRBG, which the operating-system generator seeds, not from `kcore_random` (an exception to §2 principle 2) | not available: -1 | module `EVP_PKEY`, module DRBG |
 | ML-KEM checks | mlkem-native `check_pk`/`check_sk` | same | module key import, which runs the same checks |
 | LMS | `src/lms_verify.c` over `kb_sha256` | same | same; only the SHA-256 calls run in the module |

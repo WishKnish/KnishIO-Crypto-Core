@@ -94,6 +94,9 @@ static int closed(void) {
     if (kcore_sha384(key, sizeof key, sig) != -1 || !untouched(sig, KCORE_SHA384_LEN)) return fail("sha384");
     if (kcore_hmac_sha384(key, sizeof key, pt, 4, sig) != -1 || !untouched(sig, KCORE_SHA384_LEN)) return fail("hmac");
     if (kcore_hkdf_sha384(NULL, 0, key, sizeof key, NULL, 0, sig, 64) != -1 || !untouched(sig, 64)) return fail("hkdf");
+    if (kcore_pbkdf2_hmac_sha256(key, sizeof key, key, 16, 1000, sig, 32) != -1 || !untouched(sig, 32)) {
+        return fail("pbkdf2");
+    }
     if (kcore_p384_generate(sig, sig + KCORE_P384_PK) != -1 || !untouched(sig, KCORE_P384_PK + KCORE_P384_SK)) {
         return fail("p384 generate");
     }

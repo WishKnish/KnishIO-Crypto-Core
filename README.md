@@ -53,6 +53,7 @@ is touched.
 | `kcore_sha256(in, inlen, out[32])`, `kcore_sha384(in, inlen, out[48])` | SHA-256 / SHA-384. Since 0.6.0. |
 | `kcore_hmac_sha384(key, keylen, msg, msglen, out[48])` | HMAC-SHA-384. Since 0.6.0. |
 | `kcore_hkdf_sha384(salt, saltlen, ikm, ikmlen, info, infolen, out, outlen)` | RFC 5869 HKDF-SHA-384, `outlen` 1..12240, `infolen` at most 32768; `saltlen` 0 means 48 zero bytes. Since 0.6.0. |
+| `kcore_pbkdf2_hmac_sha256(password, passlen, salt, saltlen, iterations, out, outlen)` | RFC 2898 / SP 800-132 PBKDF2-HMAC-SHA-256, `iterations` 1..10000000, `outlen` 1..1024 (`libkcore-fips` enforces SP 800-132 floors: iterations ≥ 1000, salt ≥ 16, out ≥ 14). Since 0.6.0. |
 | `kcore_p384_generate(pk[97], sk[48])`, `kcore_p384_check_pk(pk[97])`, `kcore_p384_ecdh(sk[48], peer_pk[97], ss[48])` | P-384: uncompressed public keys (0x04 ‖ X ‖ Y), big-endian scalars, full public-key validation (SP 800-56A Rev. 3 §5.6.2.3.3), the shared secret is the x-coordinate. Native and FIPS builds only; `-1` in the WebAssembly and BearSSL builds. Since 0.6.0. |
 | `kcore_mlkem1024_check_pk(pk)`, `kcore_mlkem1024_check_sk(sk)`, `kcore_mlkem768_check_pk(pk)`, `kcore_mlkem768_check_sk(sk)` | FIPS 203 §7.2 modulus check and §7.3 hash check: `0` when the key passes. Since 0.6.0. |
 | `kcore_lms_verify(pk, pklen, msg, msglen, sig, siglen)` | `0` only for a valid single-tree RFC 8554 LMS signature (SHA-256 and SHA-256/192 sets; no HSS). Since 0.6.0. |
@@ -113,13 +114,13 @@ target can run tests, a test bundle (`kcore-tests-<version>-<target>.tar.gz`) th
 | `darwin-universal` | Xcode clang, `arm64;x86_64` | macOS 11.0; arm64 uses the SHA3 Keccak backend, x86_64 runtime AVX2 |
 | `windows-x64` | zig 0.16.0 `x86_64-windows-gnu` | baseline x86-64, runtime AVX2; imports KERNEL32 + the UCRT (`api-ms-win-crt-*`, in Windows 10+), and since 0.5.0 ADVAPI32 and USER32 from the linked libcrypto (`no-sock no-winstore`; API-SPEC §9); `ProcessPrng` is loaded at run time from System32's `bcryptprimitives.dll`; `kcore.dll` + `kcore.dll.a` |
 | `android-arm64-v8a` | NDK r27d, `android-31`, `-march=armv8-a+crc+crypto` | API 31, 16 KiB page-aligned `LOAD` segments, unversioned `libkcore.so` |
-| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the forty functions plus `malloc`/`free`; imports exactly one function, `wasi_snapshot_preview1.random_get` (the host supplies it, e.g. from `crypto.getRandomValues`); 1 MiB stack |
+| `wasm32` | wasi-sdk-34, `wasm32-wasip1` reactor | WASI preview 1; exports the forty-one functions plus `malloc`/`free`; imports exactly one function, `wasi_snapshot_preview1.random_get` (the host supplies it, e.g. from `crypto.getRandomValues`); 1 MiB stack |
 
 The NDK and wasi-sdk downloads are pinned by sha256 in `scripts/build-dist.sh`.
 
 ## Exports and dispatch
 
-- Shared libraries export exactly the forty API functions: `src/kcore.map` (ELF, symbol
+- Shared libraries export exactly the forty-one API functions: `src/kcore.map` (ELF, symbol
   versions `KCORE_1`, `KCORE_1.1` for `kcore_wots_address_v2`, `KCORE_1.2` for the ML-DSA functions,
   `KCORE_1.3` for the introspection functions, `KCORE_1.4` for the 0.5.0 functions and `KCORE_1.5`
   for the 0.6.0 functions),

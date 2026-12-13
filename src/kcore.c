@@ -446,6 +446,23 @@ int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, s
     return rc;
 }
 
+int kcore_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen,
+                             uint32_t iterations, uint8_t *out, size_t outlen) {
+    uint8_t t[KCORE_PBKDF2_MAX_OUT];
+    int rc = -1;
+    kb_op_begin();
+    if (out == NULL || outlen < 1 || outlen > KCORE_PBKDF2_MAX_OUT) return -1;
+    if (iterations < 1 || iterations > KCORE_PBKDF2_MAX_ITER) return -1;
+    if (!buf_ok(password, passlen) || !buf_ok(salt, saltlen)) return -1;
+    if (out == password || out == salt) return -1;
+    if (kb_pbkdf2_hmac_sha256(or_empty(password), passlen, or_empty(salt), saltlen, iterations, t, outlen) == 0) {
+        memcpy(out, t, outlen);
+        rc = 0;
+    }
+    kcore_wipe(t, outlen);
+    return rc;
+}
+
 int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48]) {
     uint8_t tpk[KCORE_P384_PK];
     uint8_t tsk[KCORE_P384_SK];

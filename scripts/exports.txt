@@ -32,6 +32,7 @@ kcore_module_info
 kcore_p384_check_pk
 kcore_p384_ecdh
 kcore_p384_generate
+kcore_pbkdf2_hmac_sha256
 kcore_random
 kcore_sha256
 kcore_sha384

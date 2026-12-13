@@ -72,6 +72,42 @@ int kb_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size
     return 0;
 }
 
+/* RFC 2898 section 5.2 PBKDF2 with HMAC-SHA-256 over BearSSL's br_hmac. */
+int kb_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen,
+                          uint32_t iterations, uint8_t *out, size_t outlen) {
+    br_hmac_key_context kc;
+    br_hmac_context hc;
+    uint8_t u[32], t[32], be[4];
+    if (outlen < 1 || iterations < 1) return -1;
+    br_hmac_key_init(&kc, &br_sha256_vtable, password, passlen);
+    for (uint32_t blk = 1; outlen > 0; blk++) {
+        be[0] = (uint8_t)((blk >> 24u) & 0xFFu);
+        be[1] = (uint8_t)((blk >> 16u) & 0xFFu);
+        be[2] = (uint8_t)((blk >> 8u) & 0xFFu);
+        be[3] = (uint8_t)(blk & 0xFFu);
+        br_hmac_init(&hc, &kc, 0);
+        br_hmac_update(&hc, salt, saltlen);
+        br_hmac_update(&hc, be, sizeof be);
+        (void)br_hmac_out(&hc, u);
+        memcpy(t, u, sizeof t);
+        for (uint32_t j = 1; j < iterations; j++) {
+            br_hmac_init(&hc, &kc, 0);
+            br_hmac_update(&hc, u, sizeof u);
+            (void)br_hmac_out(&hc, u);
+            for (size_t k = 0; k < sizeof t; k++) t[k] ^= u[k];
+        }
+        size_t n = outlen < sizeof t ? outlen : sizeof t;
+        memcpy(out, t, n);
+        out += n;
+        outlen -= n;
+    }
+    kcore_wipe(&kc, sizeof kc);
+    kcore_wipe(&hc, sizeof hc);
+    kcore_wipe(u, sizeof u);
+    kcore_wipe(t, sizeof t);
+    return 0;
+}
+
 /* No elliptic-curve code in this build. */
 int kb_p384_generate(uint8_t pk[97], uint8_t sk[48]) {
     (void)pk;

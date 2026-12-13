@@ -31,7 +31,7 @@ const NAMES = [
   'kcore_mlkem768_check_pk', 'kcore_mlkem768_check_sk',
   'kcore_mlkem768_decaps', 'kcore_mlkem768_encaps', 'kcore_mlkem768_generate', 'kcore_mlkem768_keypair',
   'kcore_mlkem768_open', 'kcore_mlkem768_seal', 'kcore_module_info', 'kcore_p384_check_pk', 'kcore_p384_ecdh',
-  'kcore_p384_generate', 'kcore_random', 'kcore_sha256', 'kcore_sha384', 'kcore_shake256',
+  'kcore_p384_generate', 'kcore_pbkdf2_hmac_sha256', 'kcore_random', 'kcore_sha256', 'kcore_sha384', 'kcore_shake256',
   'kcore_wots_address', 'kcore_wots_address_v2', 'malloc', 'free'
 ]
 // Entry points and key/ciphertext lengths per parameter set; a case without "set" is ML-KEM-1024.
@@ -406,7 +406,12 @@ if (process.argv[3]) {
   fill(ppk, 97, 0xa5)
   if (ex.kcore_p384_generate(ppk, psk) !== -1) fail('p384_generate')
   if (!read(ppk, 97).equals(Buffer.alloc(97, 0xa5))) fail('p384_generate untouched')
-  for (const p of [abc, h, ppk, psk]) ex.free(p)
+  const [pw, pwlen] = region(Buffer.from('correct horse battery staple').toString('hex'))
+  const [slt, sltlen] = region(Buffer.from('0123456789abcdef').toString('hex'))
+  const dk = alloc(32)
+  if (ex.kcore_pbkdf2_hmac_sha256(pw, pwlen, slt, sltlen, 1000, dk, 32) !== 0) fail('pbkdf2')
+  if (hexAt(dk, 32) !== 'caa4aad92ca0635b01e04707f5fd851b42533044bec2a2ec393e589a2441a652') fail('pbkdf2-kat')
+  for (const p of [abc, h, ppk, psk, pw, slt, dk]) ex.free(p)
 }
 for (const p of [out, seed, coins, pk, sk, ct, ss, dss, dseed, drnd, dpk, dsk, dsig]) ex.free(p)
 

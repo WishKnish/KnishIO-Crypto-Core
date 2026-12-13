@@ -4,7 +4,7 @@
  * kcore: the KnishIO shared crypto core (SHAKE256, WOTS+ chains, WOTS+ address (16 and 64 chains),
  * ML-KEM-1024/768, ML-DSA-87, and since 0.5.0 random bytes, AES-256-GCM, ML-KEM sealed messages and
  * key generation from kcore's own randomness; since 0.6.0 SHA-256, SHA-384, HMAC-SHA-384,
- * HKDF-SHA-384, P-384 ECDH, the ML-KEM key checks and LMS verification).
+ * HKDF-SHA-384, PBKDF2-HMAC-SHA-256, P-384 ECDH, the ML-KEM key checks and LMS verification).
  * Every function except kcore_abi_version, kcore_fips_mode and kcore_last_indicator returns 0 on
  * success and -1 on invalid arguments or failure; on -1 no output is touched.
  *
@@ -175,16 +175,18 @@ KCORE_API int kcore_mldsa87_sign_hedged(const uint8_t sk[4896], const uint8_t *m
                                         const uint8_t *ctx, size_t ctxlen, uint8_t sig[4627]);
 
 /*
- * Since 0.6.0 (ELF version node KCORE_1.5): SHA-2, HMAC and HKDF over SHA-384, P-384 ECDH, the
- * FIPS 203 key checks and RFC 8554 LMS verification. Same rules as the 0.5.0 calls: every input
- * length is at most KCORE_AEAD_MAX, a pointer may be NULL only when its length is 0, and output
- * buffers must not overlap inputs (identical pointers are refused). P-384 is not available in the
- * WebAssembly and BearSSL builds: the three kcore_p384_* calls return -1 there.
+ * Since 0.6.0 (ELF version node KCORE_1.5): SHA-2, HMAC and HKDF over SHA-384, PBKDF2-HMAC-SHA-256,
+ * P-384 ECDH, the FIPS 203 key checks and RFC 8554 LMS verification. Same rules as the 0.5.0 calls:
+ * every input length is at most KCORE_AEAD_MAX, a pointer may be NULL only when its length is 0, and
+ * output buffers must not overlap inputs (identical pointers are refused). P-384 is not available in
+ * the WebAssembly and BearSSL builds: the three kcore_p384_* calls return -1 there.
  */
 #define KCORE_SHA256_LEN 32
 #define KCORE_SHA384_LEN 48
 #define KCORE_HKDF_SHA384_MAX (255u * 48u) /* 12240 */
 #define KCORE_HKDF_SHA384_INFO_MAX 32768u  /* OpenSSL's HKDF info limit, applied in every build */
+#define KCORE_PBKDF2_MAX_OUT 1024u
+#define KCORE_PBKDF2_MAX_ITER 10000000u
 #define KCORE_P384_PK 97                   /* 0x04 || X || Y */
 #define KCORE_P384_SK 48                   /* big-endian scalar */
 #define KCORE_P384_SS 48                   /* x-coordinate of the shared point */
@@ -197,6 +199,11 @@ KCORE_API int kcore_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t
  * KCORE_HKDF_SHA384_INFO_MAX; outlen 1..KCORE_HKDF_SHA384_MAX. */
 KCORE_API int kcore_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen,
                                 const uint8_t *info, size_t infolen, uint8_t *out, size_t outlen);
+/* PBKDF2-HMAC-SHA-256 (RFC 2898 / NIST SP 800-132): outlen 1..KCORE_PBKDF2_MAX_OUT, iterations
+ * 1..KCORE_PBKDF2_MAX_ITER. In libkcore-fips, the OpenSSL FIPS provider enforces SP 800-132 floors
+ * (iterations >= 1000, saltlen >= 16, outlen >= 14, passlen >= 1) and returns -1 for weaker inputs. */
+KCORE_API int kcore_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen,
+                                       uint32_t iterations, uint8_t *out, size_t outlen);
 /* P-384 key pair from fresh randomness: pk uncompressed (0x04 || X || Y), sk the big-endian scalar. */
 KCORE_API int kcore_p384_generate(uint8_t pk[97], uint8_t sk[48]);
 /* 0 when pk is an uncompressed point that passes full public-key validation (NIST SP 800-56A Rev. 3

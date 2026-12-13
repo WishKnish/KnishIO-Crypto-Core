@@ -565,7 +565,67 @@ static int check_hash_v06(void) {
     uint8_t zero[KCORE_SHA384_LEN] = {0}, okm1[KCORE_SHA384_LEN + 1], okm2[KCORE_SHA384_LEN + 1];
     if (kcore_hkdf_sha384(NULL, 0, buf, 16, abc, 3, okm1, sizeof okm1) != 0 || bad_ind(0)) return 1;
     if (kcore_hkdf_sha384(zero, sizeof zero, buf, 16, abc, 3, okm2, sizeof okm2) != 0) return 1;
-    return memcmp(okm1, okm2, sizeof okm1) != 0;
+    if (memcmp(okm1, okm2, sizeof okm1) != 0) return 1;
+
+    /* PBKDF2-HMAC-SHA-256: SP 800-132 compliant case (1000 iterations, 16-byte salt, 32 and 48
+     * bytes, multi-block) runs in every build and reports indicator 1 in libkcore-fips. */
+    static const uint8_t pw[] = "correct horse battery staple", slt[] = "0123456789abcdef";
+    if (kcore_pbkdf2_hmac_sha256(pw, sizeof pw - 1, slt, sizeof slt - 1, 1000, out, 32) != 0 || bad_ind(0) ||
+        !hex_eq(out, 32, "caa4aad92ca0635b01e04707f5fd851b42533044bec2a2ec393e589a2441a652")) {
+        return 1;
+    }
+    if (kcore_pbkdf2_hmac_sha256(pw, sizeof pw - 1, slt, sizeof slt - 1, 1000, out, 48) != 0 || bad_ind(0) ||
+        !hex_eq(out, 48,
+                "caa4aad92ca0635b01e04707f5fd851b42533044bec2a2ec393e589a2441a652d86dac01e25c2374f088dcdb35777a51")) {
+        return 1;
+    }
+    /* RFC 6070 / RFC 7914 short-salt / low-iteration vectors: default build computes them; the
+     * FIPS provider enforces SP 800-132 minimums and refuses iterations < 1000 or salt < 16 bytes. */
+    static const uint8_t rpw[] = "password", rslt[] = "salt";
+    if (g_mode != 0) {
+        memset(out, 0xA5, sizeof out);
+        if (kcore_pbkdf2_hmac_sha256(rpw, 8, rslt, 4, 1, out, 32) != -1 || touched(out, sizeof out, 0xA5)) return 1;
+        if (kcore_pbkdf2_hmac_sha256(pw, sizeof pw - 1, slt, 15, 1000, out, 32) != -1 ||
+            touched(out, sizeof out, 0xA5)) {
+            return 1;
+        }
+        if (kcore_pbkdf2_hmac_sha256(pw, sizeof pw - 1, slt, 16, 999, out, 32) != -1 ||
+            touched(out, sizeof out, 0xA5)) {
+            return 1;
+        }
+    } else {
+        if (kcore_pbkdf2_hmac_sha256(rpw, 8, rslt, 4, 1, out, 32) != 0 ||
+            !hex_eq(out, 32, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")) {
+            return 1;
+        }
+        if (kcore_pbkdf2_hmac_sha256(rpw, 8, rslt, 4, 2, out, 32) != 0 ||
+            !hex_eq(out, 32, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43")) {
+            return 1;
+        }
+        if (kcore_pbkdf2_hmac_sha256(rpw, 8, rslt, 4, 4096, out, 32) != 0 ||
+            !hex_eq(out, 32, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")) {
+            return 1;
+        }
+        static const uint8_t pw5[] = "passwordPASSWORDpassword";
+        static const uint8_t slt5[] = "saltSALTsaltSALTsaltSALTsaltSALTsalt";
+        if (kcore_pbkdf2_hmac_sha256(pw5, sizeof pw5 - 1, slt5, sizeof slt5 - 1, 4096, out, 40) != 0 ||
+            !hex_eq(out, 40, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9")) {
+            return 1;
+        }
+    }
+    /* PBKDF2 refusals: 0 iterations, > max iterations, outlen 0 or > max, NULLs, aliased output. */
+    memset(out, 0xA5, sizeof out);
+    memset(buf, 0x5A, sizeof buf);
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, slt, 16, 0, out, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, slt, 16, KCORE_PBKDF2_MAX_ITER + 1u, out, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, slt, 16, 1000, out, 0) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, slt, 16, 1000, out, KCORE_PBKDF2_MAX_OUT + 1u) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(NULL, 1, slt, 16, 1000, out, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, NULL, 1, 1000, out, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, slt, 16, 1000, NULL, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(buf, 16, slt, 16, 1000, buf, 32) != -1) return 1;
+    if (kcore_pbkdf2_hmac_sha256(pw, 8, buf, 16, 1000, buf, 32) != -1) return 1;
+    return touched(out, sizeof out, 0xA5) || touched(buf, sizeof buf, 0x5A);
 }
 
 /* P-384: two key pairs agree in both directions, and kcore_p384_check_pk refuses a compressed

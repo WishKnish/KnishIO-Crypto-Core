@@ -55,6 +55,14 @@ int kb_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size
     return ready() ? ke_hkdf_sha384(g_ctx, NULL, salt, saltlen, ikm, ikmlen, info, infolen, out, outlen, &ind) : -1;
 }
 
+int kb_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen,
+                          uint32_t iterations, uint8_t *out, size_t outlen) {
+    int ind = -1;
+    return ready()
+               ? ke_pbkdf2_hmac_sha256(g_ctx, NULL, password, passlen, salt, saltlen, iterations, out, outlen, &ind)
+               : -1;
+}
+
 int kb_p384_generate(uint8_t pk[97], uint8_t sk[48]) {
     int ind = -1;
     return ready() ? ke_p384_generate(g_ctx, NULL, pk, sk, &ind) : -1;

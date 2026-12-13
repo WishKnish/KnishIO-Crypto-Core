@@ -51,6 +51,7 @@ typedef int (*hedged_fn)(const uint8_t *, const uint8_t *, size_t, const uint8_t
 typedef int (*hash_fn)(const uint8_t *, size_t, uint8_t *);
 typedef int (*hmac_fn)(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *);
 typedef int (*hkdf_fn)(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t);
+typedef int (*pbkdf2_fn)(const uint8_t *, size_t, const uint8_t *, size_t, uint32_t, uint8_t *, size_t);
 typedef int (*check_fn)(const uint8_t *);
 typedef int (*ecdh_fn)(const uint8_t *, const uint8_t *, uint8_t *);
 typedef int (*lms_fn)(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
@@ -130,6 +131,11 @@ static int v06_calls(void *const *s, void *gen1024, void *gen768) {
         return fail("mlkem768_check");
     }
     if (((lms_fn)s[11])(pk, 56, abc, sizeof abc, sk, 1300) != -1) return fail("lms_verify");
+    static const uint8_t pw[] = "correct horse battery staple", salt[] = "0123456789abcdef";
+    if (((pbkdf2_fn)s[12])(pw, sizeof pw - 1, salt, sizeof salt - 1, 1000, out, 32) != 0 ||
+        !hex_is(out, 32, "caa4aad92ca0635b01e04707f5fd851b42533044bec2a2ec393e589a2441a652")) {
+        return fail("pbkdf2_hmac_sha256");
+    }
     if (((generate_fn)s[4])(ppk[0], psk[0]) != 0) { /* no P-384 in this build: every call refuses */
         if (((check_fn)s[5])(ppk[0]) != -1 || ((ecdh_fn)s[6])(psk[0], ppk[0], ss[0]) != -1) return fail("p384-absent");
         return 0;
@@ -156,7 +162,7 @@ int main(int argc, char **argv) {
                                   "kcore_hmac_sha384",       "kcore_hkdf_sha384",      "kcore_p384_generate",
                                   "kcore_p384_check_pk",     "kcore_p384_ecdh",        "kcore_mlkem1024_check_pk",
                                   "kcore_mlkem1024_check_sk", "kcore_mlkem768_check_pk", "kcore_mlkem768_check_sk",
-                                  "kcore_lms_verify"};
+                                  "kcore_lms_verify",         "kcore_pbkdf2_hmac_sha256"};
     enum { NSYM = sizeof names / sizeof names[0] };
     static const char expect[] = "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f";
     void *sym[NSYM];

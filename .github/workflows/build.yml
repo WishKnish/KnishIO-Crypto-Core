@@ -98,9 +98,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/cbom.py "$VERSION" "$RUNNER_TEMP/cbom/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          python3 scripts/cbom.py --profile fips "$VERSION" "$RUNNER_TEMP/cbom/knishio-crypto-core-fips-$VERSION.cbom.cdx.json"
           python3 -m venv "$RUNNER_TEMP/cbom-venv"
           "$RUNNER_TEMP/cbom-venv/bin/pip" install --require-hashes -r tests/cbom/requirements.txt
           "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "$RUNNER_TEMP/cbom/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "$RUNNER_TEMP/cbom/knishio-crypto-core-fips-$VERSION.cbom.cdx.json"
 
   native:
     name: native (${{ matrix.os }})
@@ -445,7 +447,7 @@ jobs:
       # (/opt/knishio-openssl-fips/..., docs/FIPS-BACKEND.md), not the test builds above whose
       # defaults point into $RUNNER_TEMP; the consumer gate reaches this runner's module through
       # KCORE_FIPS_CONF / KCORE_FIPS_MODULE_DIR.
-      - name: Package (not released) and consumer build gate
+      - name: Package libkcore-fips (never ships fips.so or fipsmodule.cnf) and consumer build gate
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/openssl-fips"

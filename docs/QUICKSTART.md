@@ -101,6 +101,8 @@ included.
 
 <!-- example: KnishIO-Kcore-JS/examples/quickstart.mjs -->
 ```js
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WishKnish Corp.
 // Quick start: seal a message to an ML-KEM-1024 public key and open it, then sign it with ML-DSA-87
 // and verify the signature. Prints "ok".
 import { mlkem1024, mldsa87 } from '@wishknish/knishio-kcore'
@@ -128,6 +130,8 @@ arm64, macOS 11 or later, and Windows x64).
 
 <!-- example: KnishIO-Kcore-Python/examples/quickstart.py -->
 ```python
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 WishKnish Corp.
 from knishio_kcore import mldsa87, mlkem1024
 
 # Seal a message to a public key, open it with the secret key.
@@ -152,6 +156,8 @@ php-fpm, enable FFI with `ffi.enable=true` or preload the library).
 <!-- example: KnishIO-Kcore-PHP/examples/quickstart.php -->
 ```php
 <?php
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WishKnish Corp.
 
 declare( strict_types = 1 );
 
@@ -186,6 +192,8 @@ your target.
 
 <!-- example: KnishIO-Client-Rust/kcore/examples/quickstart.rs -->
 ```rust
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WishKnish Corp.
 //! Knish.IO Crypto Core quick start in Rust: seal and open a message with ML-KEM-1024, then sign
 //! and verify it with ML-DSA-87. Run: cargo run --example quickstart
 use knishio_kcore::{mldsa87, mlkem1024, Error};

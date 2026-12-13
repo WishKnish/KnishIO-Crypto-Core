@@ -22,6 +22,9 @@ int ke_hmac_sha384(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t *key, siz
                    size_t msglen, uint8_t out[48], int *ind);
 int ke_hkdf_sha384(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t *salt, size_t saltlen, const uint8_t *ikm,
                    size_t ikmlen, const uint8_t *info, size_t infolen, uint8_t *out, size_t outlen, int *ind);
+int ke_pbkdf2_hmac_sha256(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t *password, size_t passlen,
+                          const uint8_t *salt, size_t saltlen, uint32_t iterations, uint8_t *out, size_t outlen,
+                          int *ind);
 int ke_p384_generate(OSSL_LIB_CTX *ctx, const char *propq, uint8_t pk[97], uint8_t sk[48], int *ind);
 int ke_p384_check_pk(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t pk[97], int *ind);
 int ke_p384_ecdh(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t sk[48], const uint8_t peer_pk[97],

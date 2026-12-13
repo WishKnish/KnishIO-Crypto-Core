@@ -30,6 +30,7 @@ _kcore_sha256
 _kcore_sha384
 _kcore_hmac_sha384
 _kcore_hkdf_sha384
+_kcore_pbkdf2_hmac_sha256
 _kcore_p384_generate
 _kcore_p384_check_pk
 _kcore_p384_ecdh

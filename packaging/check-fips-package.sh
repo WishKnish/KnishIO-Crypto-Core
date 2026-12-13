@@ -7,7 +7,7 @@
 # usage: packaging/check-fips-package.sh <stage-dir> <version>
 #
 # On a copy of the package moved to a new directory: the package holds the FIPS library, kcore.h,
-# the CMake package config and the pkg-config file, and neither the module (fips.so,
+# kcore.hpp, the CMake package config and the pkg-config file, and neither the module (fips.so,
 # fipsmodule.cnf) nor any libcrypto; those files name no build-host path; and packaging/consumer/main.c
 # builds with pkg-config and with find_package(KnishIOCryptoCoreFips), and each binary prints
 # SHAKE256("knishio-consumer-smoke") as computed independently in Python. The binaries run through
@@ -41,7 +41,7 @@ excerpt() { sed -n '1,25p' "$1" | sed 's/^/    /'; }
 
 # 1. contents
 missing=""
-for f in include/kcore.h lib/libkcore-fips.so.1 lib/pkgconfig/knishio-crypto-core-fips.pc \
+for f in include/kcore.h include/kcore.hpp lib/libkcore-fips.so.1 lib/pkgconfig/knishio-crypto-core-fips.pc \
     lib/cmake/KnishIOCryptoCoreFips/KnishIOCryptoCoreFipsConfig.cmake; do
     [ -e "$STAGE/$f" ] || missing="$missing $f"
 done
@@ -79,8 +79,27 @@ run_expect() {
     return 0
 }
 
-# 4. pkg-config
+# 4. headers (C17 kcore.h and C++17 kcore.hpp) and pkg-config
 PCP="$R/lib/pkgconfig"
+CXX=${CXX:-c++}
+if PC_CFLAGS=$(PKG_CONFIG_PATH="$PCP" pkg-config --cflags knishio-crypto-core-fips 2> "$W/pc-cflags.err"); then
+    printf '#include <kcore.h>\n' > "$W/header.c"
+    printf '#include <kcore.hpp>\n' > "$W/header.cpp"
+    # shellcheck disable=SC2086  # pkg-config output is a flag list
+    if ! "$CC" -std=c17 $PC_CFLAGS -fsyntax-only "$W/header.c" > "$W/header.log" 2>&1; then
+        fail headers "kcore.h does not compile alone"
+        excerpt "$W/header.log"
+    elif ! "$CXX" -std=c++17 $PC_CFLAGS -fsyntax-only "$W/header.cpp" > "$W/header.log" 2>&1; then
+        fail headers "kcore.hpp does not compile alone as C++17"
+        excerpt "$W/header.log"
+    else
+        pass "headers (2 headers)"
+    fi
+else
+    fail headers "pkg-config --cflags knishio-crypto-core-fips failed"
+    excerpt "$W/pc-cflags.err"
+fi
+
 if PC_FLAGS=$(PKG_CONFIG_PATH="$PCP" pkg-config --cflags --libs knishio-crypto-core-fips 2> "$W/pc.err"); then
     PC_LIBDIR=$(PKG_CONFIG_PATH="$PCP" pkg-config --variable=libdir knishio-crypto-core-fips)
     # shellcheck disable=SC2086  # pkg-config output is a flag list

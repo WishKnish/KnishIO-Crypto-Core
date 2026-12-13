@@ -93,7 +93,7 @@ if(NOT KCORE_FIPS_TEST_HOOKS)
     install(TARGETS kcore-fips
         EXPORT KnishIOCryptoCoreFipsTargets
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(FILES include/kcore.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES include/kcore.h include/kcore.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(EXPORT KnishIOCryptoCoreFipsTargets
         FILE KnishIOCryptoCoreFipsTargets.cmake
         NAMESPACE KnishIO::

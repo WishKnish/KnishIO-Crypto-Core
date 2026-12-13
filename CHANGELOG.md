@@ -14,13 +14,16 @@ in the KnishIOClientSDK monorepo.
 
 ### Added
 
-- Twelve functions (ELF version node `KCORE_1.5`; `KCORE_ABI_VERSION` stays 1; 40 exports in total;
+- Thirteen functions (ELF version node `KCORE_1.5`; `KCORE_ABI_VERSION` stays 1; 41 exports in total;
   contract in `docs/API-SPEC.md` section 10):
   - `kcore_sha256`, `kcore_sha384`;
   - `kcore_hmac_sha384`, `kcore_hkdf_sha384` (RFC 5869; an empty salt is 48 zero bytes; `info` up
     to `KCORE_HKDF_SHA384_INFO_MAX` = 32,768 bytes in every build; up to 12,240 output bytes). In
     `libkcore-fips` the module refuses keys shorter than 112 bits (14 bytes), so both return -1
     there;
+  - `kcore_pbkdf2_hmac_sha256` (RFC 2898 / NIST SP 800-132 PBKDF2-HMAC-SHA-256 for secret wrapping
+    at rest; `iterations` 1..10,000,000, `outlen` 1..1,024; in `libkcore-fips` the module enforces
+    SP 800-132 floors: iterations ≥ 1,000, salt ≥ 16 bytes, outlen ≥ 14 bytes, passlen ≥ 1);
   - `kcore_p384_generate`, `kcore_p384_check_pk` (full public-key validation, NIST SP 800-56A
     Rev. 3 section 5.6.2.3.3), `kcore_p384_ecdh` (the shared secret is the 48-byte x-coordinate);
     not available in the WebAssembly and BearSSL builds, where they return -1;
@@ -30,8 +33,13 @@ in the KnishIOClientSDK monorepo.
     parameter sets (no HSS, no signing). In `libkcore-fips` a verified signature reports
     indicator 0: the LMS logic runs outside the module, which performs only its SHA-256 calls.
 - `include/kcore.hpp`: `kcore::sha256`, `kcore::sha384`, `kcore::hmac_sha384`, `kcore::hkdf_sha384`,
-  `kcore::p384::generate/check_public_key/ecdh`, `kcore::lms::verify`, and
+  `kcore::pbkdf2_hmac_sha256`, `kcore::p384::generate/check_public_key/ecdh`, `kcore::lms::verify`, and
   `check_public_key`/`check_secret_key` in `kcore::mlkem1024` and `kcore::mlkem768`.
+- `scripts/cbom.py`: updated for all 0.6.0 algorithms and adds `--profile fips` to emit a FIPS
+  build CBOM referencing the host-installed OpenSSL FIPS Provider; `cmake/KcoreFips.cmake` now
+  installs `include/kcore.hpp` alongside `include/kcore.h` and `packaging/check-fips-package.sh`
+  verifies both headers; `publish.yml` attaches the Linux `libkcore-fips` package (never shipping
+  `fips.so` or `fipsmodule.cnf`) and its CBOM to GitHub Releases.
 - Tests: Project Wycheproof `hmac_sha384_test.json`, `hkdf_sha384_test.json` and
   `ecdh_secp384r1_ecpoint_test.json` (added to `tests/convert_wycheproof.py`); the NIST ACVP
   LMS sigVer sample and RFC 8554 Appendix F test cases 1 and 2, split into single trees, with

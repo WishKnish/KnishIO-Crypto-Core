@@ -89,6 +89,10 @@ int kb_hmac_sha384(const uint8_t *key, size_t keylen, const uint8_t *msg, size_t
  * outlen 1..12240. */
 int kb_hkdf_sha384(const uint8_t *salt, size_t saltlen, const uint8_t *ikm, size_t ikmlen, const uint8_t *info,
                    size_t infolen, uint8_t *out, size_t outlen);
+/* RFC 2898 / SP 800-132 PBKDF2-HMAC-SHA-256; iterations 1..KCORE_PBKDF2_MAX_ITER, outlen
+ * 1..KCORE_PBKDF2_MAX_OUT. */
+int kb_pbkdf2_hmac_sha256(const uint8_t *password, size_t passlen, const uint8_t *salt, size_t saltlen,
+                          uint32_t iterations, uint8_t *out, size_t outlen);
 /* P-384: pk is 0x04 || X || Y (97 bytes), sk the 48-byte big-endian scalar, ss the x-coordinate. */
 int kb_p384_generate(uint8_t pk[97], uint8_t sk[48]);
 int kb_p384_check_pk(const uint8_t pk[97]);

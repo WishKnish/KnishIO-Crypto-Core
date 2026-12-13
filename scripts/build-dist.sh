@@ -31,7 +31,7 @@ EXPORTS=(kcore_abi_version kcore_aes256gcm_open kcore_aes256gcm_seal kcore_chain
          kcore_mlkem1024_generate kcore_mlkem1024_keypair kcore_mlkem1024_open kcore_mlkem1024_seal
          kcore_mlkem768_check_pk kcore_mlkem768_check_sk kcore_mlkem768_decaps kcore_mlkem768_encaps
          kcore_mlkem768_generate kcore_mlkem768_keypair kcore_mlkem768_open kcore_mlkem768_seal
-         kcore_module_info kcore_p384_check_pk kcore_p384_ecdh kcore_p384_generate kcore_random
+         kcore_module_info kcore_p384_check_pk kcore_p384_ecdh kcore_p384_generate kcore_pbkdf2_hmac_sha256 kcore_random
          kcore_sha256 kcore_sha384 kcore_shake256 kcore_wots_address kcore_wots_address_v2)
 
 fail() { echo "FAIL $*" >&2; exit 1; }

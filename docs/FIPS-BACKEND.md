@@ -48,7 +48,7 @@ It writes `module/ssl/kcore-fips.cnf`, which loads only the `fips` provider, and
 cmake -S . -B build-fips -DKCORE_BACKEND=openssl-fips \
   -DKCORE_OPENSSL_ROOT=/opt/knishio-openssl-fips/libcrypto -DKCORE_BUILD_TESTS=ON
 cmake --build build-fips && ctest --test-dir build-fips --output-on-failure
-cmake --install build-fips --prefix <dir>   # libkcore-fips.so.1, kcore.h, knishio-crypto-core-fips.pc,
+cmake --install build-fips --prefix <dir>   # libkcore-fips.so.1, kcore.h, kcore.hpp, knishio-crypto-core-fips.pc,
                                             # find_package(KnishIOCryptoCoreFips) -> KnishIO::kcore-fips
 ```
 
@@ -77,9 +77,17 @@ which code runs. The `fips_isolation_python` and `fips_isolation_host` tests che
 | `kcore_aes256gcm_open`, `kcore_mlkem*_open` | as above, tag checked before plaintext is released | the module's AES-256-GCM, decrypted into a scratch buffer that reaches `pt` only after `EVP_DecryptFinal_ex` succeeded |
 | `kcore_*_generate` | seed from `kcore_random` | `EVP_PKEY_keygen` with no seed: the module generates the key pair |
 | `kcore_mldsa87_sign_hedged` | `rnd` from `kcore_random` | hedged signing with the module's DRBG |
+| `kcore_sha256`, `kcore_sha384` | OpenSSL default provider (native) or BearSSL (WASM) | module `EVP_MD` (`SHA2-256`, `SHA2-384`), indicator 1 |
+| `kcore_hmac_sha384`, `kcore_hkdf_sha384` | OpenSSL default provider (native) or BearSSL (WASM) | module `EVP_MAC`/`EVP_KDF` (keys ≥ 14 bytes; shorter keys refused with `-1`), indicator 1 |
+| `kcore_pbkdf2_hmac_sha256` | OpenSSL default provider (native) or BearSSL (WASM) | module `EVP_KDF` `PBKDF2` over `SHA2-256` (SP 800-132 floors: iterations ≥ 1000, salt ≥ 16 bytes, outlen ≥ 14 bytes), indicator 1 |
+| `kcore_p384_generate`, `kcore_p384_ecdh` | OpenSSL default provider (native); `-1` in BearSSL/WASM | module `EVP_PKEY` and module DRBG, indicator 1 |
+| `kcore_p384_check_pk`, `kcore_mlkem*_check_*` | OpenSSL / mlkem-native validation | module key validation; indicator `-1` (no operation indicator) |
+| `kcore_lms_verify` | `src/lms_verify.c` over `kb_sha256` | same; indicator `0` on valid signature (tree logic runs outside the module, which performs only SHA-256) |
 
-Key generation from seeds, decapsulation, deterministic signing, verification, SHAKE256 and the
-WOTS+ address are byte-identical to the default build. The selftest reads all 4,438 cases and skips
+Key generation from seeds, decapsulation, deterministic signing, verification, SHAKE256, SHA-2,
+HMAC/HKDF-SHA-384 (keys ≥ 14 bytes), PBKDF2-HMAC-SHA-256 (within SP 800-132 floors), LMS
+verification and the WOTS+ address are byte-identical to the default build. The selftest reads all
+5,512 cases (plus the 0.6.0 contract checks) and skips
 the 65 that pin an output of caller-supplied randomness: 50 ACVP encapsulations and 15 hedged ACVP
 signatures. For those calls it runs property checks instead. A `-DKCORE_FIPS_TEST_HOOKS=ON` build (`libkcore-fips-testhooks`,
 `kcore_fips_mode()` = 2, never installed) passes coins and `rnd` to the module through the
@@ -87,8 +95,9 @@ signatures. For those calls it runs property checks instead. A `-DKCORE_FIPS_TES
 reports those calls as not approved (indicator 0). In the shipped build, `kcore_last_indicator()`
 read 1 after `kcore_random`, `kcore_aes256gcm_seal` and `_open` (also after a refused tag),
 `kcore_mlkem768/1024_generate`, `_seal` and `_open`, `kcore_mldsa87_generate`, `_sign_hedged` and
-`_verify` (measured 2026-12-07, Ubuntu 24.04 arm64 in Docker, which is not a tested environment of
-the certificate).
+`_verify`, `kcore_sha256`, `kcore_sha384`, `kcore_hmac_sha384`, `kcore_hkdf_sha384`,
+`kcore_p384_generate`, and `kcore_p384_ecdh` (measured December 2026 in Linux arm64 containers,
+which are not tested environments of the certificate).
 
 ## 5. Wording and limits
 

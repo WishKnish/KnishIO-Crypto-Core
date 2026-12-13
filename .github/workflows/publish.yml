@@ -143,9 +143,11 @@ jobs:
           VERSION="$(bash .github/scripts/check-version.sh | sed -n 's/^OK: version is \([^ ]*\).*/\1/p')"
           [ -n "$VERSION" ] || { echo "::error::could not read the version"; exit 1; }
           python3 scripts/cbom.py "$VERSION" "sbom-out/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          python3 scripts/cbom.py --profile fips "$VERSION" "sbom-out/knishio-crypto-core-fips-$VERSION.cbom.cdx.json"
           python3 -m venv "$RUNNER_TEMP/cbom-venv"
           "$RUNNER_TEMP/cbom-venv/bin/pip" install --require-hashes -r tests/cbom/requirements.txt
           "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "sbom-out/knishio-crypto-core-$VERSION.cbom.cdx.json"
+          "$RUNNER_TEMP/cbom-venv/bin/python" tests/cbom/validate.py "sbom-out/knishio-crypto-core-fips-$VERSION.cbom.cdx.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -168,11 +170,17 @@ jobs:
         with:
           persist-credentials: false
 
-      # Only the pkg-* packages, the source tarball and the SBOM; the tests-* bundles are never
-      # released.
+      # Release assets: pkg-* packages, the Linux libkcore-fips package (never contains fips.so or
+      # fipsmodule.cnf), the source tarball and the SBOM/CBOMs; the tests-* bundles are never released.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: pkg-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: fips-linux-x64-ubuntu24.04
           path: dist
           merge-multiple: true
 

@@ -198,6 +198,25 @@ inline bytes hkdf_sha384(const bytes &ikm, std::size_t out_len, const bytes &sal
     return out;
 }
 
+/* PBKDF2-HMAC-SHA-256 (RFC 2898 / SP 800-132): out_len (1..1024) bytes from password and salt using
+ * iterations (1..10000000) (since 0.6.0). In libkcore-fips, inputs below SP 800-132 floors throw
+ * errc::rejected. */
+inline bytes pbkdf2_hmac_sha256(const bytes &password, const bytes &salt, std::uint32_t iterations,
+                                std::size_t out_len) {
+    if (iterations < 1 || iterations > KCORE_PBKDF2_MAX_ITER) {
+        detail::bad_argument("iterations must be in 1..10000000");
+    }
+    if (out_len < 1 || out_len > KCORE_PBKDF2_MAX_OUT) detail::bad_argument("out_len must be in 1..1024");
+    detail::at_most(password, KCORE_AEAD_MAX, "password");
+    detail::at_most(salt, KCORE_AEAD_MAX, "salt");
+    bytes out(out_len);
+    const int rc = kcore_pbkdf2_hmac_sha256(detail::ptr(password), password.size(), detail::ptr(salt), salt.size(),
+                                            iterations, out.data(), out_len);
+    if (rc != 0) detail::wipe(out);
+    detail::check(rc, "kcore_pbkdf2_hmac_sha256");
+    return out;
+}
+
 /* P-384 ECDH (since 0.6.0): public keys are uncompressed points (97 bytes), secret keys 48-byte
  * big-endian scalars, the shared secret the 48-byte x-coordinate. Not available in the WebAssembly
  * and BearSSL builds, where every call throws errc::rejected. */

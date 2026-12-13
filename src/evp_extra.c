@@ -110,6 +110,32 @@ int ke_hkdf_sha384(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t *salt, si
     return done(rc);
 }
 
+int ke_pbkdf2_hmac_sha256(OSSL_LIB_CTX *ctx, const char *propq, const uint8_t *password, size_t passlen,
+                          const uint8_t *salt, size_t saltlen, uint32_t iterations, uint8_t *out, size_t outlen,
+                          int *ind) {
+    int v = -1;
+    int rc = -1;
+    uint64_t iter = iterations;
+    OSSL_PARAM params[6];
+    size_t i = 0;
+    params[i++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, (char *)"SHA2-256", 0);
+    if (propq != NULL) params[i++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_PROPERTIES, (char *)propq, 0);
+    params[i++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, (void *)password, passlen);
+    params[i++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)salt, saltlen);
+    params[i++] = OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_ITER, &iter);
+    params[i] = OSSL_PARAM_construct_end();
+    EVP_KDF *kdf = EVP_KDF_fetch(ctx, "PBKDF2", propq);
+    EVP_KDF_CTX *c = kdf != NULL ? EVP_KDF_CTX_new(kdf) : NULL;
+    if (c != NULL && EVP_KDF_derive(c, out, outlen, params) == 1) {
+        OSSL_PARAM p[] = {OSSL_PARAM_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR, &v), OSSL_PARAM_END};
+        *ind = read_ind(p, EVP_KDF_CTX_get_params(c, p), &v);
+        rc = 0;
+    }
+    EVP_KDF_CTX_free(c);
+    EVP_KDF_free(kdf);
+    return done(rc);
+}
+
 int ke_p384_generate(OSSL_LIB_CTX *ctx, const char *propq, uint8_t pk[97], uint8_t sk[48], int *ind) {
     EVP_PKEY *key = NULL;
     BIGNUM *d = NULL;
