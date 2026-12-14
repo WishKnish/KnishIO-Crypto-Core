@@ -83,5 +83,38 @@ Crypto Core does not store keys for you, so you keep full control of where wrapp
 4. Keep both formats readable during the transition: tag stored data with the algorithm that
    protects it, and re-encrypt or re-sign it in place.
 
-Knish.IO Crypto Core does not provide hybrid (classical plus post-quantum) key establishment, TLS,
-certificates or key storage; see `SECURITY-NOTES.md`.
+Knish.IO Crypto Core does not bundle a single-call hybrid C ABI function yet (`SECURITY-NOTES.md`),
+but since **0.6.0** it ships every building block required for a FIPS-compatible hybrid envelope
+(`kcore_p384_*`, `kcore_mlkem1024_*`, `kcore_hkdf_sha384`, and `kcore_aes256gcm_*`).
+
+## Hybrid classical + post-quantum composition (Aspen §4.2 approved hybrid path)
+
+Organizations executing an accelerated migration often require a **hybrid classical-plus-PQC**
+transition wave (for example, to retain classical FIPS 140-3 assurance while adding ML-KEM-1024
+protection against Harvest-Now-Decrypt-Later). See the compiled, tested reference implementation in
+`examples/hybrid_p384_mlkem1024.c`:
+
+1. Validate both recipient public keys (`kcore_p384_check_pk` and `kcore_mlkem1024_check_pk`).
+2. Perform ephemeral **P-384 ECDH** (`kcore_p384_generate` + `kcore_p384_ecdh` → 48-byte `ss_p384`)
+   and **ML-KEM-1024** encapsulation (`kcore_mlkem1024_encaps` → 32-byte `ss_mlkem1024`).
+3. Combine both shared secrets and bind the full public transcript through **`kcore_hkdf_sha384`**:
+   - `ikm = ss_mlkem1024 || ss_p384` (80 bytes)
+   - `info = "knishio:hybrid-p384-mlkem1024:v1" || eph_p384_pk || recipient_p384_pk || mlkem1024_ct || aad`
+   - `cek = HKDF-SHA384(salt=0, ikm, info, 32)`
+4. Prefix a rollback-safe version/algorithm header (`0x01 || 0x01 || eph_p384_pk || mlkem1024_ct`)
+   and seal the plaintext with `kcore_aes256gcm_seal(cek, header || aad, pt)`. Tagging every stored
+   envelope with its version/algorithm byte lets you roll forward to pure `ML-KEM-1024` or safely
+   open prior-wave records without downgrade ambiguity.
+
+## Performance and capacity benchmarking (`kcore_bench`)
+
+Before launching a limited production wave (Aspen §4.2 / §4.4 / §5.2), capture local p50/p99 latency,
+throughput, wire overhead, and stack requirements with:
+
+```bash
+./scripts/run-bench.sh --iters 200 --json
+```
+
+The JSON report records `version`, `abiVersion`, `fipsMode`, `moduleInfo`, per-operation `meanUs`,
+`p50Us`, `p95Us`, `p99Us`, `opsPerSec`, and `wireBytes` across `ML-KEM-1024`, `ML-KEM-768`,
+`ML-DSA-87`, `AES-256-GCM`, `SHAKE256-512`, `SHA-384`, `HKDF-SHA384`, and `P-384 ECDH`.

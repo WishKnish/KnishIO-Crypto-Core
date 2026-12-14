@@ -21,6 +21,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(KCORE_BUILD_TESTS "Build the selftest, loadtest and export checks" OFF)
+option(KCORE_BUILD_BENCH "Build the kcore_bench latency and throughput benchmark tool" OFF)
 option(KCORE_PORTABLE "mlkem-native and mldsa-native as portable C, no assembly" OFF)
 # Toolchains whose executables cannot dlopen (static musl) set this OFF.
 option(KCORE_BUILD_LOADTEST "Build the dlopen/LoadLibrary loader test" ON)
@@ -322,6 +323,13 @@ if(KCORE_BUILD_TESTS)
     add_test(NAME quickstart_c COMMAND kcore_quickstart)
     set_tests_properties(quickstart_c PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 
+    if(KCORE_AES_BACKEND STREQUAL "openssl")
+        add_executable(kcore_hybrid_p384_mlkem1024 examples/hybrid_p384_mlkem1024.c)
+        target_link_libraries(kcore_hybrid_p384_mlkem1024 PRIVATE kcore-static)
+        add_test(NAME hybrid_p384_mlkem1024 COMMAND kcore_hybrid_p384_mlkem1024)
+        set_tests_properties(hybrid_p384_mlkem1024 PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+    endif()
+
     # kcore.hpp (header-only C++17): its tests, the C++ matrix lane and the C++ quick start. Only in
     # host builds: the cross toolchains (cmake/toolchains/zig-*.cmake, the NDK) configure C alone,
     # and a release package never carries these programs.
@@ -344,6 +352,15 @@ if(KCORE_BUILD_TESTS)
     endif()
 endif()
 
+if(KCORE_BUILD_BENCH)
+    add_executable(kcore_bench tests/kcore_bench.c)
+    target_link_libraries(kcore_bench PRIVATE kcore-static)
+    if(KCORE_BUILD_TESTS)
+        add_test(NAME bench_smoke COMMAND kcore_bench --iters 10 --json)
+        set_tests_properties(bench_smoke PROPERTIES PASS_REGULAR_EXPRESSION "\"mlkem1024_seal_1KiB\"")
+    endif()
+endif()
+
 # --- lint --------------------------------------------------------------------------------------
 # clang-tidy over the first-party sources (vendored mlkem-native excluded) against .clang-tidy.
 # Read-only (no --fix). Run: cmake --build build --target lint
@@ -357,12 +374,18 @@ if(CLANG_TIDY_EXE)
     endif()
     if(KCORE_BUILD_TESTS)
         list(APPEND KCORE_LINT_SOURCES tests/kcore_selftest.c tests/kcore_cli.c examples/quickstart.c)
+        if(KCORE_AES_BACKEND STREQUAL "openssl")
+            list(APPEND KCORE_LINT_SOURCES examples/hybrid_p384_mlkem1024.c)
+        endif()
         if(KCORE_BUILD_LOADTEST)
             list(APPEND KCORE_LINT_SOURCES tests/kcore_loadtest.c)
         endif()
         if(NOT CMAKE_CROSSCOMPILING)
             list(APPEND KCORE_LINT_SOURCES tests/kcore_hpp_test.cpp tests/kcore_cli.cpp examples/quickstart.cpp)
         endif()
+    endif()
+    if(KCORE_BUILD_BENCH)
+        list(APPEND KCORE_LINT_SOURCES tests/kcore_bench.c)
     endif()
     list(TRANSFORM KCORE_LINT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     # macOS: Apple clang's implicit SDK sysroot differs from Homebrew LLVM clang-tidy's.
