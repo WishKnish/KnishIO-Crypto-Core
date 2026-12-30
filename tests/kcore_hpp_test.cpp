@@ -91,7 +91,8 @@ int run() {
     expect(kcore::fips_mode() == 0, "fips mode");
     (void)kcore::shake256({}, 32);
     expect(kcore::last_indicator() == -1, "last indicator");
-    expect(kcore::module_info().find("mlkem-native") != std::string::npos, "module info");
+    // KCORE_EXPECT_BUILD is the build CMake chose (native or portable).
+    expect(kcore::module_info().rfind("kcore " KCORE_EXPECT_BUILD ": mlkem-native ", 0) == 0, "module info");
 
     // SHAKE-256 known answer (SHAKE256(""), 32 bytes) and limits.
     const kcore::bytes empty32 = kcore::shake256({}, 32);

@@ -246,6 +246,40 @@ void kb_op_begin(void) {}
 #error "the build defines KCORE_AES_INFO (the AES-256-GCM implementation, for kcore_module_info)"
 #endif
 
+/* The build named by kcore_module_info, from the definitions that select the vendored code: with none
+ * of the four MLK_/MLD_ native-backend definitions both libraries compile their portable C, and
+ * WebAssembly has no assembly backend (scripts/build-dist.sh wasm32 defines none, nor KCORE_PORTABLE).
+ * MLK_CONFIG_NO_ASM and MLD_CONFIG_NO_ASM override them, as in the libraries' common.h. */
+#if defined(MLK_CONFIG_USE_NATIVE_BACKEND_ARITH) && defined(MLK_CONFIG_USE_NATIVE_BACKEND_FIPS202) && \
+    !defined(MLK_CONFIG_NO_ASM)
+#define KB_MLKEM_NATIVE 1
+#elif (!defined(MLK_CONFIG_USE_NATIVE_BACKEND_ARITH) && !defined(MLK_CONFIG_USE_NATIVE_BACKEND_FIPS202)) || \
+    defined(MLK_CONFIG_NO_ASM)
+#define KB_MLKEM_NATIVE 0
+#else
+#error "define both or neither of MLK_CONFIG_USE_NATIVE_BACKEND_ARITH and MLK_CONFIG_USE_NATIVE_BACKEND_FIPS202"
+#endif
+#if defined(MLD_CONFIG_USE_NATIVE_BACKEND_ARITH) && defined(MLD_CONFIG_USE_NATIVE_BACKEND_FIPS202) && \
+    !defined(MLD_CONFIG_NO_ASM)
+#define KB_MLDSA_NATIVE 1
+#elif (!defined(MLD_CONFIG_USE_NATIVE_BACKEND_ARITH) && !defined(MLD_CONFIG_USE_NATIVE_BACKEND_FIPS202)) || \
+    defined(MLD_CONFIG_NO_ASM)
+#define KB_MLDSA_NATIVE 0
+#else
+#error "define both or neither of MLD_CONFIG_USE_NATIVE_BACKEND_ARITH and MLD_CONFIG_USE_NATIVE_BACKEND_FIPS202"
+#endif
+#if KB_MLKEM_NATIVE != KB_MLDSA_NATIVE
+#error "mlkem-native and mldsa-native must both use assembly or both use portable C"
+#endif
+
+#if KB_MLKEM_NATIVE
+#define KB_BUILD "native"
+#elif defined(__wasm__)
+#define KB_BUILD "wasm"
+#else
+#define KB_BUILD "portable"
+#endif
+
 const char *kb_module_info(void) {
-    return "kcore native: mlkem-native 1.2.0 (0ba906cb), mldsa-native 2.1.0 (c9999d77), AES-256-GCM " KCORE_AES_INFO;
+    return "kcore " KB_BUILD ": mlkem-native 1.2.0 (0ba906cb), mldsa-native 2.1.0 (c9999d77), AES-256-GCM " KCORE_AES_INFO;
 }

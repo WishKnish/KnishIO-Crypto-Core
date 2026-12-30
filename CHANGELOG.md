@@ -56,6 +56,12 @@ in the KnishIOClientSDK monorepo.
   codec files (pinned in `external/bearssl/PIN`).
 - `tests/gen_vectors.py` takes the LMS fixture as a fourth input.
 
+### Fixed
+
+- `kcore_module_info()` names the build that is running: `kcore native:` for the assembly build,
+  `kcore portable:` for the portable C build and `kcore wasm:` for WebAssembly. All three used to say
+  `kcore native:`. The rest of the text and `libkcore-fips` are unchanged.
+
 ## [0.5.0] — 2026-12-08
 
 ### Added

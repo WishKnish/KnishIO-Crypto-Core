@@ -101,7 +101,7 @@ if (ex.kcore_last_indicator() !== -1) fail('last_indicator')
   if (ex.kcore_module_info(info, 256) !== 0) fail('module_info')
   const bytes = read(info, 256)
   const end = bytes.indexOf(0)
-  if (end < 1 || !bytes.subarray(0, end).toString().startsWith('kcore native: ')) fail('module_info text')
+  if (end < 1 || !bytes.subarray(0, end).toString().startsWith('kcore wasm: mlkem-native ')) fail('module_info text')
   if (ex.kcore_module_info(info, end) !== -1) fail('module_info cap')
   ex.free(info)
 }

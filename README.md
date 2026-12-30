@@ -42,7 +42,7 @@ is touched.
 | `kcore_mldsa87_verify(pk, msg, msglen, ctx, ctxlen, sig[4627])` | `0` for a valid signature, `-1` for an invalid one or invalid arguments. Since 0.3.0. |
 | `int kcore_fips_mode(void)` | `0` in this build: kcore's own mlkem-native and mldsa-native code performs the cryptography. Since 0.4.0. |
 | `int kcore_last_indicator(void)` | The approved-service indicator of the calling thread's last call; `-1` (none) in this build. Since 0.4.0. |
-| `kcore_module_info(out, cap)` | Writes a NUL-terminated description of the library that performs the cryptography; `KCORE_MODULE_INFO_MAX` (256) bytes always suffice. Since 0.4.0. |
+| `kcore_module_info(out, cap)` | Writes a NUL-terminated description of the library that performs the cryptography. In this build it starts with `kcore native:` (assembly), `kcore portable:` (portable C) or `kcore wasm:` (WebAssembly); releases before 0.6.0 say `kcore native:` for all three. `KCORE_MODULE_INFO_MAX` (256) bytes always suffice. Since 0.4.0. |
 | `kcore_random(out, len)` | `len` (1..`KCORE_RANDOM_MAX`, 1 MiB) bytes from the operating system's generator: `getrandom` (Linux, Android), `getentropy` (macOS, WebAssembly), `ProcessPrng` (Windows). Never a weaker fallback. Since 0.5.0. |
 | `kcore_aes256gcm_seal(key[32], aad, aadlen, pt, ptlen, out)` | AES-256-GCM with a 96-bit IV generated inside kcore: writes IV ‖ ciphertext ‖ tag (`ptlen` + 28 bytes). One key may seal at most 2^32 messages (SP 800-38D §8.3); kcore keeps no count. Since 0.5.0. |
 | `kcore_aes256gcm_open(key[32], aad, aadlen, in, inlen, pt)` | Opens IV ‖ ciphertext ‖ tag into `inlen` − 28 bytes; the tag is checked before any plaintext reaches `pt`. May allocate `inlen` bytes of scratch. Since 0.5.0. |

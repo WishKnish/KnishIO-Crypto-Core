@@ -71,7 +71,7 @@ which code runs. The `fips_isolation_python` and `fips_isolation_host` tests che
 | `kcore_chains_hex` | `ways` = 4 uses four-lane Keccak | one provider digest per step; `ways` is ignored |
 | `kcore_fips_mode()` | 0 | 1 (-1 if the provider did not load) |
 | `kcore_last_indicator()` | -1 | AND of the module's `fips-indicator` over the calling thread's last call |
-| `kcore_module_info()` | mlkem-native / mldsa-native versions and the AES-256-GCM library | provider name, version, build and module directory |
+| `kcore_module_info()` | the build (`native`, `portable` or `wasm`), mlkem-native / mldsa-native versions and the AES-256-GCM library | provider name, version, build and module directory |
 | `kcore_random` | the operating system's generator | `RAND_bytes_ex` on the module's library context; the indicator is read from its public DRBG |
 | `kcore_aes256gcm_seal`, `kcore_mlkem*_seal` | IV from `kcore_random`; AES-256-GCM from libcrypto's default provider (native) or BearSSL (WebAssembly) | the module generates the IV (`EVP_EncryptInit_ex2` with no IV), which it reports as approved; the ML-KEM part encapsulates without caller coins |
 | `kcore_aes256gcm_open`, `kcore_mlkem*_open` | as above, tag checked before plaintext is released | the module's AES-256-GCM, decrypted into a scratch buffer that reaches `pt` only after `EVP_DecryptFinal_ex` succeeded |
